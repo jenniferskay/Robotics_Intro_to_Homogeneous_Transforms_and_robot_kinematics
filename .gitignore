@@ -1,0 +1,8 @@
+# Python and Jupyter leftovers
+__pycache__/
+.ipynb_checkpoints/
+
+# Homework solutions must never go in this repository
+*SOLUTION*
+*Solution*
+*solution*

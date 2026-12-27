@@ -1,0 +1,1061 @@
+"""
+kay_transforms.py -- homogeneous transforms and 3-D pictures of them
+
+Jennifer S. Kay, kay@rowan.edu
+Combines kayHomogeneousTransformations.py, kayHomogeneousTransformGraphics.py,
+kayColorPalette.py and kay_symbolic_transforms.py in one file.
+
+This work is licensed under a Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International License.
+http://creativecommons.org/licenses/by-nc-sa/4.0/
+**** THIS CODE MAY *NOT* BE SHARED ON COMMERCIAL WEBSITES THAT CHARGE USERS FOR CONTENT ****
+
+WHAT'S IN THIS FILE
+  1. Building transforms   makePoint, makeTransform, doTrans, degreesRotX, ...
+  2. Symbolic versions     makeSpPoint, spTrans, degreesSpRotX, ...
+  3. Comparing             isCloseToEqual, roundExpr
+  4. Drawing               createNewBlank3DFigure, draw3DFrame, plot3DPoint, ...
+  5. Live figures          spinFrame, walkThrough, showTwoFrames, showCube, ...
+  6. Practice checkers     showAttempt, checkRightHanded
+
+THINGS TO KNOW BEFORE YOU READ THE CODE
+  * A frame and a transform are both 4x4 matrices. Columns 0, 1, and 2 are the
+    directions of the x, y, and z axes, and column 3 is the origin.
+  * If you pass in numbers you get a numpy array back. If you pass in sympy
+    symbols you get a sympy Matrix back.
+  * A @ B is Python's matrix multiplication. For numpy arrays, it does the same
+    thing as np.matmul(A, B).
+  * Functions whose names start with an underscore, like _build, are helpers
+    for the other functions in this file. You shouldn't need to call them.
+"""
+
+import math
+import numbers
+
+import numpy as np
+import plotly.graph_objects as go
+import sympy as sp
+
+np.set_printoptions(formatter={"float": lambda x: f"{x:0.3f}"})
+
+# Color-blind friendly palette: Paul Tol's "Vibrant" scheme.
+# Each color has a number name (one, two, ...) and a descriptive name.
+one = vsBlue = "#0077BB"
+two = vsRed = "#CC3311"
+three = vsCyan = "#33BBEE"
+four = vsMagenta = "#EE3377"
+five = vsTeal = "#009988"
+six = vsOrange = "#EE7733"
+seven = vsGrey = vsGray = "#BBBBBB"
+
+
+# =========================== Building transforms ===========================
+
+def _isSymbolic(*values):
+    """
+    Purpose:  Decide whether we should build a numpy array or a sympy Matrix.
+    Inputs:   values - any number of numbers or sympy expressions
+    Returns:  True if at least one of them contains a symbol, such as theta or L1
+    How:      Every sympy object is an instance of sp.Basic. Some of those, like
+              sp.pi, are really just numbers, so we don't count those as symbolic.
+    """
+    return any(isinstance(v, sp.Basic) and not v.is_number for v in values)
+
+
+def _checkNumbers(functionName, *values):
+    """
+    Purpose:  Give a helpful error message when someone passes in the wrong thing.
+    Inputs:   functionName - the name to show in the error message
+              values       - the values to check
+    Returns:  Nothing. Raises a TypeError if any value isn't a number or a symbol.
+    How:      numbers.Real covers ints, floats, and numpy numbers. sp.Expr covers
+              sympy symbols and formulas. True and False count as ints in Python,
+              so we have to reject them separately.
+    """
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (numbers.Real, sp.Expr)):
+            raise TypeError(f"{functionName} needs numbers or sympy symbols, "
+                            f"but got {v!r} ({type(v).__name__})")
+
+
+def _build(rows, symbolic):
+    """
+    Purpose:  Turn a list of rows into a matrix of the right kind.
+    Inputs:   rows     - a list of lists, one for each row
+              symbolic - True for a sympy Matrix, False for a numpy array
+    Returns:  The matrix
+    """
+    return sp.Matrix(rows) if symbolic else np.array(rows, dtype=float)
+
+
+def identityTransform():
+    """
+    Purpose:  A quick way to make a 4x4 identity matrix, which is the frame
+              transformation that doesn't move anything.
+    Inputs:   None
+    Returns:  A 4x4 numpy array
+    """
+    return np.identity(4)
+
+
+def makePoint(a, b, c):
+    """
+    Purpose:  Represent the point (a, b, c) as a vector we can multiply by a transform.
+    Inputs:   a, b, c - the x, y, and z values, as numbers or sympy symbols
+    Returns:  A vertical 4x1 vector, with 1 (the weighting factor) at the bottom
+    Example:  makePoint(1, 2, 3)
+    """
+    _checkNumbers("makePoint", a, b, c)
+    return _build([[a], [b], [c], [1]], _isSymbolic(a, b, c))
+
+
+def makeTransform(xDirection, yDirection, zDirection, originLocation):
+    """
+    Purpose:  Create a 4x4 homogeneous transform when you already know which way
+              each axis points and where the origin is.
+    Inputs:   xDirection, yDirection, zDirection - 3 numbers each, such as (0, 0, 1)
+              originLocation                     - 3 numbers, the origin's location
+    Returns:  A 4x4 matrix
+    How:      Each input becomes one column of the matrix, and then we add
+              0, 0, 0, 1 as the bottom row.
+    Example:  makeTransform((1, 0, 0), (0, 1, 0), (0, 0, 1), (5, 0, 0))
+              is the same as doTrans(5, 0, 0)
+    """
+    columns = [xDirection, yDirection, zDirection, originLocation]
+    for c in columns:
+        if len(c) != 3:
+            raise ValueError("makeTransform needs four groups of 3 numbers each")
+        _checkNumbers("makeTransform", *c)
+    symbolic = _isSymbolic(*[v for c in columns for v in c])
+    # Row i is made up of item i from each of the four columns
+    rows = [[c[i] for c in columns] for i in range(3)] + [[0, 0, 0, 1]]
+    return _build(rows, symbolic)
+
+
+def doTrans(a, b, c):
+    """
+    Purpose:  Trans(a, b, c), the transform that moves a frame without turning it.
+    Inputs:   a, b, c - how far to move along the x, y, and z axes
+    Returns:  A 4x4 matrix
+    How:      The axes keep their usual directions, and (a, b, c) becomes the origin.
+    Example:  doTrans(0, -3, 0)
+    """
+    _checkNumbers("doTrans", a, b, c)
+    return makeTransform((1, 0, 0), (0, 1, 0), (0, 0, 1), (a, b, c))
+
+
+def _rotation(axis, c, s, symbolic):
+    """
+    Purpose:  Fill in the 4x4 rotation matrix for the x, y, or z axis.
+    Inputs:   axis     - "x", "y", or "z"
+              c, s     - the cosine and sine of the angle, already computed
+              symbolic - True for a sympy Matrix, False for a numpy array
+    Returns:  A 4x4 matrix
+    How:      These are the Rot x, Rot y, and Rot z matrices from the summary
+              table in the tutorial. We look up the one for this axis.
+    """
+    rows = {"x": [[1, 0, 0, 0], [0, c, -s, 0], [0, s, c, 0], [0, 0, 0, 1]],
+            "y": [[c, 0, s, 0], [0, 1, 0, 0], [-s, 0, c, 0], [0, 0, 0, 1]],
+            "z": [[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}
+    return _build(rows[axis], symbolic)
+
+
+def _radians(axis, rad, forceSymbolic=False):
+    """
+    Purpose:  Do the work for all of the rotation functions that take radians.
+    Inputs:   axis          - "x", "y", or "z"
+              rad           - the angle in radians, as a number or a sympy symbol
+              forceSymbolic - True to get a sympy Matrix even if rad is a number
+    Returns:  A 4x4 rotation matrix
+    How:      Use sympy's sine and cosine for symbols and Python's for numbers.
+    """
+    _checkNumbers(f"radiansRot{axis.upper()}", rad)
+    if forceSymbolic or _isSymbolic(rad):
+        return _rotation(axis, sp.cos(rad), sp.sin(rad), True)
+    return _rotation(axis, math.cos(rad), math.sin(rad), False)
+
+
+def _degrees(axis, deg, forceSymbolic=False):
+    """
+    Purpose:  Do the work for all of the rotation functions that take degrees.
+    Inputs:   axis          - "x", "y", or "z"
+              deg           - the angle in degrees, as a number or a sympy symbol
+              forceSymbolic - True to get a sympy Matrix even if deg is a number
+    Returns:  A 4x4 rotation matrix
+    How:      Convert to radians, then find the sine and cosine. Computers can't
+              store pi exactly, so the cosine of 90 degrees usually comes out as
+              0.00000000000000006 instead of 0. To avoid that, we look up the
+              exact answers for 0, 90, 180, and 270 degrees.
+    """
+    _checkNumbers(f"degreesRot{axis.upper()}", deg)
+    if forceSymbolic or _isSymbolic(deg):
+        # sp.pi is exact, so cos(90 degrees) is exactly 0, not 6.1e-17
+        return _radians(axis, deg * sp.pi / 180, True)
+    # Exact (cosine, sine) pairs for the quarter turns. The % 360 turns -90 into 270.
+    quarter = {0: (1, 0), 90: (0, 1), 180: (-1, 0), 270: (0, -1)}
+    c, s = quarter.get(float(deg) % 360, (math.cos(math.radians(deg)), math.sin(math.radians(deg))))
+    return _rotation(axis, c, s, False)
+
+
+def degreesRotX(deg):
+    """
+    Purpose:  Rot x, a rotation about the x axis.
+    Inputs:   deg - the angle in degrees. Use the right-hand rule to find the
+                    positive direction.
+    Returns:  A 4x4 rotation matrix
+    Example:  degreesRotX(-90)
+    """
+    return _degrees("x", deg)
+
+
+def degreesRotY(deg):
+    """
+    Purpose:  Rot y, a rotation about the y axis.
+    Inputs:   deg - the angle in degrees. Use the right-hand rule to find the
+                    positive direction.
+    Returns:  A 4x4 rotation matrix
+    Example:  degreesRotY(-90)
+    """
+    return _degrees("y", deg)
+
+
+def degreesRotZ(deg):
+    """
+    Purpose:  Rot z, a rotation about the z axis.
+    Inputs:   deg - the angle in degrees. Use the right-hand rule to find the
+                    positive direction.
+    Returns:  A 4x4 rotation matrix
+    Example:  degreesRotZ(-90)
+    """
+    return _degrees("z", deg)
+
+
+def radiansRotX(rad):
+    """
+    Purpose:  Rot x, a rotation about the x axis.
+    Inputs:   rad - the angle in radians. Use the right-hand rule to find the
+                    positive direction.
+    Returns:  A 4x4 rotation matrix
+    Example:  radiansRotX(math.pi / 2)
+    """
+    return _radians("x", rad)
+
+
+def radiansRotY(rad):
+    """
+    Purpose:  Rot y, a rotation about the y axis.
+    Inputs:   rad - the angle in radians. Use the right-hand rule to find the
+                    positive direction.
+    Returns:  A 4x4 rotation matrix
+    Example:  radiansRotY(math.pi / 2)
+    """
+    return _radians("y", rad)
+
+
+def radiansRotZ(rad):
+    """
+    Purpose:  Rot z, a rotation about the z axis.
+    Inputs:   rad - the angle in radians. Use the right-hand rule to find the
+                    positive direction.
+    Returns:  A 4x4 rotation matrix
+    Example:  radiansRotZ(math.pi / 2)
+    """
+    return _radians("z", rad)
+
+
+# =========================== Symbolic versions ============================
+# These are the function names from kay_symbolic_transforms.py. They always give
+# you a sympy Matrix, even if you pass in ordinary numbers. That keeps answers
+# exact and lets you multiply with either * or @.
+
+def makeSpPoint(a, b, c):
+    """
+    Purpose:  The symbolic version of makePoint.
+    Inputs:   a, b, c - the x, y, and z values, as numbers or sympy symbols
+    Returns:  A vertical 4x1 sympy Matrix, with 1 at the bottom
+    """
+    return sp.Matrix([a, b, c, 1])
+
+
+def spTrans(a, b, c):
+    """
+    Purpose:  The symbolic version of doTrans.
+    Inputs:   a, b, c - how far to move along the x, y, and z axes
+    Returns:  A 4x4 sympy Matrix
+    Example:  spTrans(0, L1, 0), where L1 is a sympy symbol
+    """
+    return sp.Matrix([[1, 0, 0, a], [0, 1, 0, b], [0, 0, 1, c], [0, 0, 0, 1]])
+
+
+def makeSpTransform(x, y, z, origin):
+    """
+    Purpose:  The symbolic version of makeTransform.
+    Inputs:   x, y, z - the direction of each axis, 3 values each
+              origin  - the origin's location, 3 values
+    Returns:  A 4x4 sympy Matrix
+    """
+    return sp.Matrix(makeTransform(x, y, z, origin))
+
+
+def makeSpIdentityTransform():
+    """
+    Purpose:  The symbolic version of identityTransform.
+    Inputs:   None
+    Returns:  A 4x4 sympy identity Matrix
+    """
+    return sp.eye(4)
+
+
+def degreesSpRotX(deg):
+    """
+    Purpose:  The symbolic version of degreesRotX, a rotation about the x axis.
+    Inputs:   deg - the angle in degrees, as a number or a sympy symbol
+    Returns:  A 4x4 sympy Matrix
+    """
+    return _degrees("x", deg, True)
+
+
+def degreesSpRotY(deg):
+    """
+    Purpose:  The symbolic version of degreesRotY, a rotation about the y axis.
+    Inputs:   deg - the angle in degrees, as a number or a sympy symbol
+    Returns:  A 4x4 sympy Matrix
+    """
+    return _degrees("y", deg, True)
+
+
+def degreesSpRotZ(deg):
+    """
+    Purpose:  The symbolic version of degreesRotZ, a rotation about the z axis.
+    Inputs:   deg - the angle in degrees, as a number or a sympy symbol
+    Returns:  A 4x4 sympy Matrix
+    """
+    return _degrees("z", deg, True)
+
+
+def radiansSpRotX(rad):
+    """
+    Purpose:  The symbolic version of radiansRotX, a rotation about the x axis.
+    Inputs:   rad - the angle in radians, as a number or a sympy symbol
+    Returns:  A 4x4 sympy Matrix
+    """
+    return _radians("x", rad, True)
+
+
+def radiansSpRotY(rad):
+    """
+    Purpose:  The symbolic version of radiansRotY, a rotation about the y axis.
+    Inputs:   rad - the angle in radians, as a number or a sympy symbol
+    Returns:  A 4x4 sympy Matrix
+    """
+    return _radians("y", rad, True)
+
+
+def radiansSpRotZ(rad):
+    """
+    Purpose:  The symbolic version of radiansRotZ, a rotation about the z axis.
+    Inputs:   rad - the angle in radians, as a number or a sympy symbol
+    Returns:  A 4x4 sympy Matrix
+    """
+    return _radians("z", rad, True)
+
+
+# =============================== Comparing ================================
+
+def roundExpr(expr, num_decimal_places=3):
+    """
+    Purpose:  Make a sympy answer easier to read by rounding its decimals.
+              Only use this for printing! Keep the unrounded version for math.
+    Inputs:   expr               - a sympy expression or Matrix
+              num_decimal_places - how many decimal places to keep
+    Returns:  A rounded copy. The original doesn't change.
+    How:      Find every decimal number (sp.Float) in the expression and swap it
+              for a rounded one. Whole numbers and symbols are left alone.
+    """
+    return expr.xreplace({n: round(n, num_decimal_places) for n in expr.atoms(sp.Float)})
+
+
+def isCloseToEqual(thingOne, thingTwo, num_decimal_places=3):
+    """
+    Purpose:  Check whether two matrices or points are the same, while allowing
+              for the tiny errors that computers make with decimals.
+    Inputs:   thingOne, thingTwo - numpy arrays or sympy Matrices, in any mix
+              num_decimal_places - how closely they have to agree
+    Returns:  True or False
+    How:      Subtract one from the other. If they're equal, everything that's
+              left should be zero, or very close to it. With symbols, a leftover
+              might look like 0.0000001*L1, so we check the number in front of
+              each term.
+    """
+    a, b = sp.Matrix(thingOne), sp.Matrix(thingTwo)
+    if a.shape != b.shape:
+        return False
+    # For 3 decimal places, the difference must be less than 0.0005
+    tolerance = 0.5 * 10 ** -num_decimal_places
+    for difference in (a - b):
+        difference = sp.expand(sp.simplify(difference))
+        if any(abs(c) >= tolerance for c in difference.as_coefficients_dict().values()):
+            return False
+    return True
+
+
+# ================================= Drawing =================================
+# These have the same names as in kayHomogeneousTransformGraphics.py, but they
+# draw with plotly instead of matplotlib. You can turn a plotly picture with your
+# mouse in Colab, in Jupyter, and on a web page.
+#
+# To make your own picture:
+#     fig, ax = createNewBlank3DFigure(xLim=(-2, 2), yLim=(-2, 2), zLim=(-2, 2))
+#     draw3DFrame(ax, identityTransform(), labelExtra="-w")
+#     plot3DPoint(ax, makePoint(1, 1, 1))
+#     fig.show()
+
+# Where the viewer is standing. This makes frames look like the drawings in the
+# tutorial: x points out of the page, y points right, and z points up.
+# "orthographic" means that things don't look smaller when they're farther away.
+_CAMERA = dict(eye=dict(x=2.0, y=0.85, z=0.8), projection=dict(type="orthographic"))
+
+
+def createNewBlank3DFigure(title="", xLabel="", yLabel="", zLabel="",
+                           xLim=(-1, 1), yLim=(-1, 1), zLim=(-1, 1), height=480):
+    """
+    Purpose:  Create an empty 3-D figure for the other functions to draw on.
+    Inputs:   title                  - words to put above the picture
+              xLabel, yLabel, zLabel - labels for the background grid
+              xLim, yLim, zLim       - the (smallest, largest) values to show
+              height                 - the height of the picture in pixels
+    Returns:  (fig, ax). Pass ax to the drawing functions, and call fig.show()
+              when you're ready to see it. In plotly these are the same object.
+              We return both so that code written for matplotlib still works.
+    """
+    def axis(label, limits):
+        """Settings for one side of the background: a light grid with no numbers."""
+        return dict(title=label, range=list(limits), showbackground=False, showticklabels=False,
+                    gridcolor="#E4E4E4", zeroline=False, showspikes=False)
+    # Keep one unit the same length on every axis, and keep the box from changing as things move
+    spans = [high - low for low, high in (xLim, yLim, zLim)]
+    scale = 2.3 / math.sqrt(sum(span ** 2 for span in spans) / 3) / 1.2
+    fig = go.Figure()
+    fig.update_layout(
+        title=dict(text=title, x=0.02, font=dict(size=16)), height=height, showlegend=False,
+        margin=dict(l=0, r=0, t=50 if title else 10, b=0), paper_bgcolor="white",
+        modebar=dict(remove=["toImage", "zoom3d", "pan3d", "orbitRotation", "tableRotation",
+                             "resetCameraLastSave3d", "hoverClosest3d"]),
+        scene=dict(xaxis=axis(xLabel, xLim), yaxis=axis(yLabel, yLim), zaxis=axis(zLabel, zLim),
+                   aspectmode="manual", camera=_CAMERA,
+                   aspectratio=dict(zip("xyz", [span * scale for span in spans]))))
+    return fig, fig
+
+
+def _frameTraces(frame, color=one, axisLength=1.0, dashed=False):
+    """
+    Purpose:  Make the plotly pieces for one coordinate frame.
+    Inputs:   frame      - a 4x4 transform
+              color      - the color of all three arrows
+              axisLength - how long each arrow is
+              dashed     - True for dashed lines
+    Returns:  A list of two plotly objects: the lines and the arrowheads
+    How:      For each axis, draw a line from the origin toward the tip. Plotly
+              has no 3-D arrowheads, so we build a small cone out of triangles.
+              The base of the cone is a ring of 10 points, and each triangle
+              joins the tip to two neighboring points on the ring.
+    """
+    frame = np.array(frame, dtype=float)
+    origin, R = frame[:3, 3], frame[:3, :3]
+    lines, vertices, faces = [], [], []
+    head = min(0.16 * axisLength, 0.55)    # don't let long axes have giant arrowheads
+    radius, sides = 0.31 * head, 10
+    for i in range(3):
+        d = R[:, i]                       # the direction of this axis
+        tip = origin + axisLength * d
+        base = tip - head * d
+        lines += [origin, base, [None] * 3]    # None lifts the pen between lines
+        # The other two axes are perpendicular to d, so we can use them to make the ring
+        u, v = R[:, (i + 1) % 3], R[:, (i + 2) % 3]
+        start = len(vertices)
+        vertices.append(tip)
+        vertices += [base + radius * (math.cos(t) * u + math.sin(t) * v)
+                     for t in np.linspace(0, 2 * math.pi, sides, endpoint=False)]
+        # Triangles around the side of the cone, then triangles to close the bottom
+        faces += [(start, start + 1 + k, start + 1 + (k + 1) % sides) for k in range(sides)]
+        faces += [(start + 1, start + 1 + k, start + 1 + (k + 1) % sides) for k in range(1, sides - 1)]
+    # Plotly wants separate lists of x, y, and z values, and zip(*...) splits them up
+    lx, ly, lz = zip(*lines)
+    vx, vy, vz = zip(*vertices)
+    fi, fj, fk = zip(*faces)
+    return [
+        go.Scatter3d(x=lx, y=ly, z=lz, mode="lines", hoverinfo="skip",
+                     line=dict(color=color, width=6, dash="dash" if dashed else "solid")),
+        go.Mesh3d(x=vx, y=vy, z=vz, i=fi, j=fj, k=fk, color=color, hoverinfo="skip",
+                  lighting=dict(ambient=1, diffuse=0))]
+
+
+def _frameLabels(frame, name="", color=one, axisLength=1.0, labelOffset=1.15, nudge=(0, 0)):
+    """
+    Purpose:  Make the x, y, and z labels for a frame.
+    Inputs:   frame       - a 4x4 transform
+              name        - the subscript, so "w" gives x_w, y_w, z_w
+              color       - the color of the labels
+              axisLength  - how long the arrows are
+              labelOffset - where the label goes. 1 is at the tip, and 1.15 is
+                            a little past it.
+              nudge       - (right, down), an extra shift in pixels
+    Returns:  A list of three plotly labels
+    """
+    frame = np.array(frame, dtype=float)
+    sub = f"<sub>{name}</sub>" if name else ""
+    spots = [frame[:3, 3] + axisLength * labelOffset * frame[:3, i] for i in range(3)]
+    return [dict(x=x, y=y, z=z, text=f"<b>{letter}{sub}</b>", showarrow=False,
+                 xshift=nudge[0], yshift=-nudge[1], font=dict(color=color, size=16))
+            for letter, (x, y, z) in zip("xyz", spots)]
+
+
+def _addLabels(fig, labels):
+    """
+    Purpose:  Add labels to a figure without losing the ones it already has.
+    Inputs:   fig    - the figure
+              labels - a list of labels from _frameLabels
+    Returns:  Nothing. It changes fig.
+    """
+    fig.layout.scene.annotations = list(fig.layout.scene.annotations) + labels
+
+
+def draw3DFrame(ax, operatorAsFrame, labelOffset=1.15, originLabel="", labelExtra="",
+                colorChoice=one, axisLength=1, plotOrigin=True, blobSize=60, dashed=False,
+                labelNudge=(0, 0)):
+    """
+    Purpose:  Draw a coordinate frame.
+    Inputs:   ax              - what createNewBlank3DFigure gave you
+              operatorAsFrame - the frame to draw, as a 4x4 transform
+              labelOffset     - where to put the labels. 1 is at the arrow's tip.
+              originLabel     - words to put next to the origin
+              labelExtra      - added to the labels, so "-w" gives x_w, y_w, z_w
+              colorChoice     - a color from the palette above, or one like "red"
+              axisLength      - how long each arrow is
+              plotOrigin      - True to draw a dot at the origin
+              blobSize        - how big that dot is
+              dashed          - True for dashed lines
+              labelNudge      - (right, down), an extra label shift in pixels
+    Returns:  Nothing. It draws on ax.
+    How:      Column 3 of the matrix says where the frame is, and columns 0, 1,
+              and 2 say which way its arrows point.
+    Example:  draw3DFrame(ax, doTrans(0, 5, 0), labelExtra="-r")
+    """
+    ax.add_traces(_frameTraces(operatorAsFrame, colorChoice, axisLength, dashed))
+    _addLabels(ax, _frameLabels(operatorAsFrame, labelExtra.lstrip("-"), colorChoice,
+                                axisLength, labelOffset, labelNudge))
+    if plotOrigin:
+        x, y, z = np.array(operatorAsFrame, dtype=float)[:3, 3]
+        ax.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers+text", text=[originLabel],
+                                  textposition="bottom center", hoverinfo="skip",
+                                  textfont=dict(color=colorChoice),
+                                  marker=dict(size=math.sqrt(blobSize) / 1.6, color=colorChoice)))
+
+
+def plot3DPoint(ax, point, labelOffset=0, blobSize=60, xyzLabel=True, labelExtra="", colorChoice=two):
+    """
+    Purpose:  Draw a point.
+    Inputs:   ax          - what createNewBlank3DFigure gave you
+              point       - a point from makePoint
+              labelOffset - not used any more. It's here so older code still runs.
+              blobSize    - how big the dot is
+              xyzLabel    - True to show the point's coordinates
+              labelExtra  - more words to add to the label
+              colorChoice - the color of the dot and its label
+    Returns:  Nothing. It draws on ax.
+    Example:  plot3DPoint(ax, makePoint(2, 3, 4), labelExtra=" p1")
+    """
+    x, y, z = np.array(point, dtype=float).ravel()[:3]
+    label = (f"({x:g}, {y:g}, {z:g})" if xyzLabel else "") + labelExtra
+    ax.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers+text", text=[label],
+                              textposition="top center", textfont=dict(color=colorChoice, size=14),
+                              hovertemplate=f"({x:g}, {y:g}, {z:g})<extra></extra>",
+                              marker=dict(size=math.sqrt(blobSize) / 1.4, color=colorChoice)))
+
+
+def drawDottedLine(ax, startPoint, endPoint, numDots=20, colorChoice=four, label="", **ignored):
+    """
+    Purpose:  Draw a dotted line between two points, for example to show a distance.
+    Inputs:   ax                   - what createNewBlank3DFigure gave you
+              startPoint, endPoint - points from makePoint
+              colorChoice          - the color of the line and its label
+              label                - words to put at the middle of the line
+              numDots, **ignored   - not used any more. They're here so older
+                                     code still runs.
+    Returns:  Nothing. It draws on ax.
+    """
+    a, b = (np.array(p, dtype=float).ravel()[:3] for p in (startPoint, endPoint))
+    m = (a + b) / 2
+    ax.add_trace(go.Scatter3d(x=[a[0], b[0]], y=[a[1], b[1]], z=[a[2], b[2]], mode="lines",
+                              hoverinfo="skip", line=dict(color=colorChoice, width=4, dash="dot")))
+    if label:
+        ax.add_trace(go.Scatter3d(x=[m[0]], y=[m[1]], z=[m[2]], mode="text", text=[label],
+                                  hoverinfo="skip", textfont=dict(color=colorChoice, size=14)))
+
+
+# =============================== Live figures ==============================
+# These return a finished figure, so you just add .show(), like this:
+#     spinFrame("z").show()
+#
+# HOW THE SLIDERS WORK: we work out every position of the slider ahead of time and
+# store them all in the figure. Moving the slider just switches between them. That's
+# why the sliders keep working on a web page, where no Python is running.
+
+def _matrixText(m):
+    """
+    Purpose:  Write out a 4x4 matrix as text for the corner of a figure.
+    Inputs:   m - a 4x4 matrix
+    Returns:  A string with <br> between the rows
+    How:      Change anything that would print as -0.00 to 0. Then pad every
+              number to the same width so that the columns line up.
+    """
+    m = np.array(m, dtype=float) + 0.0
+    m[np.abs(m) < 0.0005] = 0
+    return "<br>".join(" ".join(f"{v:6.2f}".replace(" ", "&nbsp;") for v in row) for row in m)
+
+
+def _note(text, matrix=None):
+    """
+    Purpose:  Make the words in the top left of a figure and, if we want one, the
+              matrix in the top right.
+    Inputs:   text   - the words
+              matrix - a 4x4 matrix, or None to leave it out
+    Returns:  A list of plotly labels
+    """
+    notes = [dict(text=text, x=0.02, y=0.99, xref="paper", yref="paper", xanchor="left", yanchor="top",
+                  align="left", showarrow=False, font=dict(size=15))]
+    if matrix is not None:
+        notes.append(dict(text=_matrixText(matrix), x=0.98, y=0.93, xref="paper", yref="paper",
+                          xanchor="right", yanchor="top", align="left", showarrow=False,
+                          bgcolor="rgba(255,255,255,0.85)", bordercolor=seven, borderpad=6,
+                          font=dict(size=13, family="Courier New, monospace")))
+    return notes
+
+
+def _addSlider(fig, states, active, axisLength, prefix=None):
+    """
+    Purpose:  Add a moving frame to a figure, and a slider to control it.
+    Inputs:   fig        - a figure that already has everything that stays still
+              states     - one (label, frame, name, words, matrix) for each slider
+                           position. label goes under the slider, frame is where the
+                           moving frame is, name is its subscript, words go in the
+                           top left, and matrix (or None) goes in the top right.
+              active     - which position to start at
+              axisLength - how long the moving frame's arrows are
+              prefix     - words to show before the current label, or None
+    Returns:  The same figure, with the slider added
+    How:      See "HOW THE SLIDERS WORK" above. Each slider position stores the
+              new arrow locations, labels, and words.
+    """
+    stillLabels = [a.to_plotly_json() for a in fig.layout.scene.annotations]
+    first = len(fig.data)
+    fig.add_traces(_frameTraces(states[active][1], one, axisLength))
+    moving = list(range(first, len(fig.data)))
+
+    def labels(frame, name):
+        """The labels that stay still, plus the ones for the moving frame."""
+        return stillLabels + _frameLabels(frame, name, one, axisLength)
+
+    def step(label, frame, name, text, matrix):
+        """Everything that has to change when the slider gets to this position."""
+        traces = _frameTraces(frame, one, axisLength)
+        changes = {key: [getattr(t, key) for t in traces] for key in ("x", "y", "z")}
+        return dict(label=label, method="update",
+                    args=[changes, {"annotations": _note(text, matrix),
+                                    "scene.annotations": labels(frame, name)}, moving])
+
+    fig.layout.scene.annotations = labels(*states[active][1:3])
+    fig.update_layout(
+        annotations=_note(states[active][3], states[active][4]),
+        margin=dict(l=0, r=0, t=10, b=0),
+        sliders=[dict(active=active, x=0.05, len=0.9, pad=dict(t=10, b=10),
+                      currentvalue=dict(visible=prefix is not None, prefix=prefix or "", font=dict(size=15)),
+                      steps=[step(*state) for state in states])])
+    return fig
+
+
+def showTwoFrames(nameOne, frameOne, nameTwo, frameTwo, height=480):
+    """
+    Purpose:  Draw two frames that share an origin, with buttons to see both of
+              them or just one.
+    Inputs:   nameOne, frameOne - the first frame's subscript and 4x4 transform
+              nameTwo, frameTwo - the second frame's subscript and 4x4 transform
+              height            - the height of the picture in pixels
+    Returns:  A figure
+    How:      Draw both frames, then have each button show or hide one of them.
+              The second frame is drawn shorter so that you can still see both
+              when two axes point the same way.
+    Example:  showTwoFrames("j", identityTransform(), "k", degreesRotZ(90)).show()
+    """
+    fig, ax = createNewBlank3DFigure(xLim=(-1.3, 1.3), yLim=(-1.3, 1.3), zLim=(-0.3, 1.3), height=height)
+    draw3DFrame(ax, frameOne, labelExtra=nameOne, colorChoice=one)
+    countOne = len(fig.data)
+    draw3DFrame(ax, frameTwo, labelExtra=nameTwo, colorChoice=two, axisLength=0.7, labelNudge=(12, 12))
+    labels = [a.to_plotly_json() for a in fig.layout.scene.annotations]
+
+    def button(text, showOne, showTwo):
+        """One button. showOne and showTwo say which frames it makes visible."""
+        visible = [showOne if i < countOne else showTwo for i in range(len(fig.data))]
+        return dict(label=text, method="update",
+                    args=[{"visible": visible},
+                          {"scene.annotations": (labels[:3] if showOne else []) + (labels[3:] if showTwo else [])}])
+
+    fig.update_layout(updatemenus=[dict(
+        type="buttons", direction="right", x=0.02, y=0.99, xanchor="left", yanchor="top", showactive=True,
+        buttons=[button(f"(a) {nameOne} and {nameTwo}", True, True),
+                 button(f"(b) {nameOne} only", True, False), button(f"(c) {nameTwo} only", False, True)])])
+    return fig
+
+
+def spinFrame(axis="z", startName="k", start=0, startFrame=None, showMatrix=True):
+    """
+    Purpose:  Show a rotation about one axis, with a slider for the angle.
+    Inputs:   axis       - "x", "y", or "z"
+              startName  - the subscript for the gray frame, which stays still
+              start      - the angle to begin at. Use a multiple of 15.
+              startFrame - which way the gray frame points, as a 4x4 transform.
+                           If you leave it out, x is out, y is right, and z is up.
+              showMatrix - True to show the rotation matrix in the corner
+    Returns:  A figure
+    How:      Draw the gray frame, then work out where the blue frame would be
+              every 15 degrees from -180 to 180.
+    Example:  spinFrame("x").show()
+    """
+    startFrame = identityTransform() if startFrame is None else np.array(startFrame, dtype=float)
+    fig, ax = createNewBlank3DFigure(xLim=(-1.3, 1.3), yLim=(-1.3, 1.3), zLim=(-1.3, 1.3), height=560)
+    draw3DFrame(ax, startFrame, labelExtra=startName, colorChoice=seven, axisLength=1)
+    angles = list(range(-180, 181, 15))
+    states = []
+    for a in angles:
+        rotation = _degrees(axis, a)
+        states.append((f"{a}°", startFrame @ rotation, "", f"Rot {axis} ({a}°)",
+                       rotation if showMatrix else None))
+    return _addSlider(fig, states, angles.index(start), 0.85, f"Rotation about {axis}: ")
+
+
+def walkThrough(steps, axes="moving", start=None, startName="w", endName="g", about=None):
+    """
+    Purpose:  Step through a sequence of moves with a slider, using either the
+              moving axes or the fixed axes approach.
+    Inputs:   steps     - a list of moves. ("x", -90) is a rotation of -90 degrees
+                          about x, and (0, 0, 5) is a translation.
+              axes      - "moving" or "fixed"
+              start     - where the frame starts. If you leave it out, it starts
+                          at the world frame.
+              startName - the subscript for the frame at the start
+              endName   - the subscript for the frame at the end
+              about     - only for "fixed": use this frame's axes instead of the
+                          world's. This is for the IMPORTANT WARNING example.
+    Returns:  A figure
+    How:      Keep track of where the frame is now (current) and multiply by one
+              move at a time. The side we multiply on is the whole difference
+              between the two approaches:
+                  moving axes:  current @ move   (new moves go on the right)
+                  fixed axes:   move @ current   (new moves go on the left)
+              Each move is split into 6 small ones so you can watch it happen.
+    Example:  walkThrough([("x", -90), ("z", -90), (0, 0, 5)], axes="moving").show()
+    """
+    if axes not in ("moving", "fixed"):
+        raise ValueError('axes must be "moving" or "fixed"')
+    whose = "its current" if axes == "moving" else "the fixed" if about is None else f"{endName}'s"
+    start = identityTransform() if start is None else np.array(start, dtype=float)
+    about = identityTransform() if about is None else np.array(about, dtype=float)
+    tweens = 6      # how many small moves to split each step into
+    current, states = start, [("start", start, startName, "Start", start)]
+    for n, step in enumerate(steps, 1):
+        rotating = isinstance(step[0], str)
+        words = (f"Step {n}: Rot {step[0]} ({step[1]}°)<br>about {whose} {step[0]} axis".replace("(-", "(−") if rotating
+                 else f"Step {n}: Trans {tuple(step)}<br>along {whose} axes")
+        for t in range(1, tweens + 1):
+            part = t / tweens
+            move = _degrees(step[0], step[1] * part) if rotating else doTrans(*[v * part for v in step])
+            if axes == "moving":
+                frame = current @ move
+            else:
+                # Switch to the coordinates of the frame we're rotating about, do the
+                # move there, and switch back. If that's the world frame, about and its
+                # inverse are both the identity, and this is just move @ current.
+                frame = about @ move @ np.linalg.inv(about) @ current
+            done = t == tweens
+            label = f"after step {n}" if done else ""
+            name = endName if done and n == len(steps) else ""
+            states.append((label, frame, name, words, frame))
+        current = frame
+    # Find everywhere the frame goes, so that the picture is big enough to show it all
+    reach = np.array([s[1][:3, 3] for s in states] + [about[:3, 3]])
+    low, high = reach.min(axis=0) - 2.0, reach.max(axis=0) + 2.0
+    fig, ax = createNewBlank3DFigure(xLim=(low[0], high[0]), yLim=(low[1], high[1]),
+                                     zLim=(low[2], high[2]), height=560)
+    draw3DFrame(ax, start, labelExtra=startName, colorChoice=seven, axisLength=1.6, dashed=True)
+    if not np.allclose(about, start):
+        draw3DFrame(ax, about, labelExtra=endName, colorChoice=five, axisLength=1.6)
+        for i, s in enumerate(states):
+            states[i] = (s[0], s[1], startName, s[3], s[4])
+    return _addSlider(fig, states, 0, 1.6)
+
+
+# Which way each word points in our drawings, where x is out of the page,
+# y is right, and z is up
+_DIRECTIONS = {"out": (1, 0, 0), "into": (-1, 0, 0), "right": (0, 1, 0),
+               "left": (0, -1, 0), "up": (0, 0, 1), "down": (0, 0, -1)}
+
+
+def frameFromWords(x, y, z):
+    """
+    Purpose:  Describe which way a frame's axes point using words, not numbers.
+    Inputs:   x, y, z - each one is "out", "into", "right", "left", "up", or "down".
+                        "out" is out of the page towards you, and "into" is into
+                        the page away from you.
+    Returns:  A 4x4 transform with its origin at (0, 0, 0)
+    How:      Look up the direction for each word and use them as the columns.
+    Example:  frameFromWords(x="right", y="out", z="down")
+    """
+    for word in (x, y, z):
+        if word not in _DIRECTIONS:
+            raise ValueError(f"{word!r} isn't one of the directions: " + ", ".join(_DIRECTIONS))
+    return makeTransform(_DIRECTIONS[x], _DIRECTIONS[y], _DIRECTIONS[z], (0, 0, 0))
+
+
+def _cubeFace(corner, sideOne, sideTwo, color, dotColor=None):
+    """
+    Purpose:  Make one side of the cube, with polka dots if we want them.
+    Inputs:   corner           - the location of one corner, 3 numbers
+              sideOne, sideTwo - the directions of the two edges from that corner
+              color            - the color of the face
+              dotColor         - the color of the dots, or None for no dots
+    Returns:  A list of plotly objects
+    How:      A face is two triangles. Each dot is a small 8-sided shape made of
+              triangles. We put dots just above and just below the face so that
+              you can see them from both sides.
+    """
+    corner, sideOne, sideTwo = (np.array(v, dtype=float) for v in (corner, sideOne, sideTwo))
+    flat = dict(hoverinfo="skip", lighting=dict(ambient=1, diffuse=0, specular=0))
+    x, y, z = zip(corner, corner + sideOne, corner + sideOne + sideTwo, corner + sideTwo)
+    pieces = [go.Mesh3d(x=x, y=y, z=z, i=[0, 0], j=[1, 2], k=[2, 3], color=color, **flat)]
+    if dotColor:
+        vertices, faces, across = [], [], 6
+        for side in (0.006, -0.006):
+            for m in range(across):
+                for n in range(across):
+                    center = (corner + sideOne * (m + 0.5) / across + sideTwo * (n + 0.5) / across
+                              + side * np.cross(sideOne, sideTwo))
+                    first = len(vertices)
+                    for t in np.linspace(0, 2 * math.pi, 8, endpoint=False):
+                        vertices.append(center + 0.045 * (math.cos(t) * sideOne + math.sin(t) * sideTwo))
+                    faces += [(first, first + p, first + p + 1) for p in range(1, 7)]
+        x, y, z = zip(*vertices)
+        i, j, k = zip(*faces)
+        pieces.append(go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color=dotColor, **flat))
+    return pieces
+
+
+def showCube(height=520):
+    """
+    Purpose:  Show that one flat drawing of three axes can mean two different
+              3-D frames, using the open cube from Figures 3 and 4.
+    Inputs:   height - the height of the picture in pixels
+    Returns:  A figure with a button for each figure
+    How:      The cube never changes. Each button moves the viewer (above or below
+              the cube) and shows a different set of axes. In Figure 4, the origin is
+              at the back of the cube and x comes out towards you. In Figure 3, the
+              origin is at the front and x goes in, away from you. We chose the two
+              viewing positions so that both sets of axes look the same on the screen.
+    """
+    fig, ax = createNewBlank3DFigure(xLim=(-1, 2), yLim=(-0.7, 2), zLim=(-0.9, 2.2), height=height)
+    pink, yellow, purple = "#FA80B4", "#FFE080", "#8B1A8B"
+    # The front (at x = 1) is missing so that we can see inside
+    for face in (_cubeFace((0, 0, 0), (0, 1, 0), (0, 0, 1), "black"),                 # back
+                 _cubeFace((0, 0, 0), (1, 0, 0), (0, 0, 1), pink),                    # left side
+                 _cubeFace((0, 1, 0), (1, 0, 0), (0, 0, 1), pink),                    # right side
+                 _cubeFace((0, 0, 1), (1, 0, 0), (0, 1, 0), yellow, "#A8641E"),       # top
+                 _cubeFace((0, 0, 0), (1, 0, 0), (0, 1, 0), purple, "#F0C8F0")):      # bottom
+        fig.add_traces(face)
+    cubeCount = len(fig.data)
+    fromAbove = makeTransform((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0))
+    fromBelow = makeTransform((-1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 0))
+    for frame in (fromBelow, fromAbove):
+        fig.add_traces(_frameTraces(frame, "#1010F0", 1.55))
+
+    def view(text, frame, showBelow):
+        """One button: where the viewer stands, and which axes to show."""
+        up = -1 if showBelow else 1
+        camera = dict(eye=dict(x=2.0, y=0.85 * up, z=0.8 * up), projection=dict(type="orthographic"))
+        visible = [True] * cubeCount + [showBelow] * 2 + [not showBelow] * 2
+        return dict(label=text, method="update",
+                    args=[{"visible": visible},
+                          {"scene.camera": camera,
+                           "scene.annotations": _frameLabels(frame, "", "#1010F0", 1.55, 1.1)}])
+
+    buttons = [view("Figure 3: from below", fromBelow, True), view("Figure 4: from above", fromAbove, False)]
+    # Start with the Figure 3 view
+    for trace, shown in zip(fig.data, buttons[0]["args"][0]["visible"]):
+        trace.visible = shown
+    fig.layout.scene.camera = buttons[0]["args"][1]["scene.camera"]
+    fig.layout.scene.annotations = buttons[0]["args"][1]["scene.annotations"]
+    fig.update_layout(updatemenus=[dict(type="buttons", direction="right", x=0.02, y=0.99, xanchor="left",
+                                        yanchor="top", showactive=True, active=0, buttons=buttons)])
+    # Hide the background grid, because it would give away the answer
+    fig.update_scenes(xaxis_visible=False, yaxis_visible=False, zaxis_visible=False)
+    return fig
+
+
+def _tickLines(frame, axis, along, count, startAt=(0, 0, 0)):
+    """
+    Purpose:  Make the tick marks for one axis, one unit apart.
+    Inputs:   frame   - the frame, as a 4x4 transform
+              axis    - which axis gets the ticks: 0 for x, 1 for y, 2 for z
+              along   - which axis the ticks are parallel to: 0, 1, or 2
+              count   - how many ticks
+              startAt - where to start counting from, in the frame's coordinates
+    Returns:  A list of points for plotly, with None between the ticks
+    """
+    points = []
+    for n in range(1, count + 1):
+        for end in (-0.18, 0.18):
+            p = np.array(startAt, dtype=float)
+            p[axis] += n
+            p[along] += end
+            points.append((frame @ makePoint(*p)).ravel()[:3])
+        points.append([None] * 3)
+    return points
+
+
+def showPointOnAxes(point=(2, 3, 4), frame=None, ground="xy", height=560):
+    """
+    Purpose:  Show how to plot a point on 3-D axes, one step at a time.
+    Inputs:   point  - the three coordinates. This works best with whole numbers
+                       from 1 to 5.
+              frame  - which way the axes point. Use frameFromWords to make one.
+                       If you leave it out, x is out, y is right, and z is up.
+              ground - the two axes that make up the groundplane, such as "xy"
+              height - the height of the picture in pixels
+    Returns:  A figure with a slider
+    How:      This follows the steps in the tutorial. Step 1 draws lines to show
+              the point's projection on the groundplane. Step 2 draws a line
+              through it, parallel to the axis that's left, and adds tick marks.
+              Step 3 plots the point. Everything is drawn at the beginning, and
+              the slider controls what you can see.
+    Example:  showPointOnAxes((2, 3, 4), frameFromWords("up", "right", "into"), "yz").show()
+    """
+    frame = identityTransform() if frame is None else np.array(frame, dtype=float)
+    g1, g2 = ("xyz".index(letter) for letter in ground)
+    other = 3 - g1 - g2                     # 0 + 1 + 2 is 3, so this is the axis that's left
+    length = max(5, *point) + 1.3
+    # Everything we draw is between the origin and the arrow tips
+    ends = np.array([[0, 0, 0]] + [length * 1.12 * frame[:3, i] for i in range(3)])
+    low, high = ends.min(axis=0) - 0.5, ends.max(axis=0) + 0.5
+    fig, ax = createNewBlank3DFigure(xLim=(low[0], high[0]), yLim=(low[1], high[1]),
+                                     zLim=(low[2], high[2]), height=height)
+    # Shrink the picture a little so that the ends of the axes don't get cut off
+    ratio = fig.layout.scene.aspectratio
+    fig.update_layout(scene_aspectratio=dict(x=ratio.x * 0.72, y=ratio.y * 0.72, z=ratio.z * 0.72))
+    draw3DFrame(ax, frame, axisLength=length, colorChoice="#333333", plotOrigin=False, labelOffset=1.08)
+
+    def lines(points, color, width):
+        """A plotly line through a list of points."""
+        x, y, z = zip(*points)
+        return go.Scatter3d(x=x, y=y, z=z, mode="lines", hoverinfo="skip", line=dict(color=color, width=width))
+
+    def place(**moves):
+        """The spot you get to by moving along the named axes, as in place(x=2, y=3)."""
+        return (frame @ makePoint(*[moves.get(letter, 0) for letter in "xyz"])).ravel()[:3]
+
+    # Ticks on the axis that's left should go sideways on the page, so use whichever
+    # groundplane axis points more to the left or right
+    sideways = max((g1, g2), key=lambda i: abs(frame[1, i]))
+    ticks = [_tickLines(frame, g1, g2, 5), _tickLines(frame, g2, g1, 5), _tickLines(frame, other, sideways, 5)]
+    fig.add_trace(lines(sum(ticks, []), "#333333", 3))
+    always = len(fig.data)
+
+    n1, n2, n3 = ("xyz"[i] for i in (g1, g2, other))
+    v1, v2, v3 = (point[i] for i in (g1, g2, other))
+    corner = place(**{n1: v1, n2: v2})
+    shadow = [0, 0, 0]
+    shadow[g1], shadow[g2] = v1, v2
+    # Step 1: from each groundplane axis over to the projection
+    fig.add_trace(lines([place(**{n1: v1}), corner, place(**{n2: v2})], one, 7))
+    # Step 2: from the projection, parallel to the axis that's left
+    fig.add_trace(lines([corner, (frame @ makePoint(*point)).ravel()[:3]], two, 7))
+    fig.add_trace(lines(_tickLines(frame, other, sideways, int(v3), shadow) or [[None] * 3], two, 4))
+    # Step 3: the point
+    x, y, z = (frame @ makePoint(*point)).ravel()[:3]
+    fig.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers", hoverinfo="skip",
+                               marker=dict(size=8, color=two)))
+
+    axisLabels = [a.to_plotly_json() for a in fig.layout.scene.annotations]
+    pointLabel = [dict(x=x, y=y, z=z, text=f"<b>({point[0]}, {point[1]}, {point[2]})</b>", showarrow=False,
+                       xshift=42, yshift=12, font=dict(color=two, size=15))]
+    where = "(" + ", ".join(str(v) for v in shadow) + ")"
+    words = ["The axes, with tick marks one unit apart",
+             f"Step 1: draw lines to show where {where} is<br>on the {n1}{n2} groundplane",
+             f"Step 2: draw a line through {where}<br>parallel to the {n3} axis, and add tick marks",
+             f"Step 3: go {v3} along that line and plot the point"]
+    shownAfter = [0, 1, 3, 4]               # how many of the extra pieces each position shows
+    steps = []
+    for n, text in enumerate(words):
+        visible = [i < always + shownAfter[n] for i in range(len(fig.data))]
+        steps.append(dict(label="axes" if n == 0 else f"step {n}", method="update",
+                          args=[{"visible": visible},
+                                {"annotations": _note(text),
+                                 "scene.annotations": axisLabels + (pointLabel if n == 3 else [])}]))
+    # Start with just the axes
+    for i, trace in enumerate(fig.data):
+        trace.visible = i < always
+    fig.update_layout(annotations=_note(words[0]), margin=dict(l=0, r=0, t=10, b=0),
+                      sliders=[dict(active=0, x=0.05, len=0.9, pad=dict(t=10, b=10),
+                                    currentvalue=dict(visible=False), steps=steps)])
+    return fig
+
+
+# ============================ Practice checkers ============================
+
+def checkRightHanded(x, y, z):
+    """
+    Purpose:  Check your answer to a right-hand rule question, and draw the frame.
+    Inputs:   x, y, z - which way each axis points: "out", "into", "right", "left",
+                        "up", or "down"
+    Returns:  A figure. It also prints a message.
+    How:      The cross product of x and y always follows the right-hand rule. So
+              the frame is right-handed if x cross y points the same way as z.
+    Example:  checkRightHanded(x="left", y="out", z="up").show()
+    """
+    frame = frameFromWords(x, y, z)
+    xWay, yWay, zWay = (frame[:3, i] for i in range(3))
+    if xWay @ yWay or yWay @ zWay or xWay @ zWay:
+        # The dot product of two of our directions is 0 only if they're perpendicular
+        print("Hmmm, those axes aren't all perpendicular to each other. Try again!")
+    elif np.array_equal(np.cross(xWay, yWay), zWay):
+        print("Yay! This is a right-handed coordinate frame.")
+    else:
+        print("This is a LEFT-handed coordinate frame.")
+    fig, ax = createNewBlank3DFigure(xLim=(-1.3, 1.3), yLim=(-1.3, 1.3), zLim=(-1.3, 1.3), height=420)
+    draw3DFrame(ax, frame)
+    return fig
+
+
+def showAttempt(attempt, target, targetName="t"):
+    """
+    Purpose:  Check your answer to a "find the transform" question.
+    Inputs:   attempt    - your answer, as a 4x4 transform
+              target     - the frame you're trying to reach, as a 4x4 transform
+              targetName - the subscript for the target's axes
+    Returns:  A figure. It also prints which parts don't match yet.
+    How:      Draw your frame in blue, the target in dashed orange, and the starting
+              frame in gray. Then compare the matrices one column at a time, since
+              the columns are the x axis, y axis, z axis, and origin.
+    Example:  showAttempt(degreesRotX(90), target).show()
+    """
+    attempt, target = np.array(attempt, dtype=float), np.array(target, dtype=float)
+    points = np.vstack([attempt[:3, 3], target[:3, 3], [0, 0, 0]])
+    low, high = points.min(axis=0) - 1.7, points.max(axis=0) + 1.7
+    fig, ax = createNewBlank3DFigure(xLim=(low[0], high[0]), yLim=(low[1], high[1]), zLim=(low[2], high[2]))
+    draw3DFrame(ax, identityTransform(), colorChoice=seven, axisLength=0.6)
+    draw3DFrame(ax, target, labelExtra=targetName, colorChoice=six, axisLength=1.25, dashed=True)
+    draw3DFrame(ax, attempt, labelExtra="you", colorChoice=one, axisLength=0.85)
+    parts = ["x axis", "y axis", "z axis", "origin"]
+    wrong = [p for i, p in enumerate(parts) if not np.allclose(attempt[:3, i], target[:3, i], atol=1e-6)]
+    if wrong:
+        print("Not lined up yet. Look at your: " + ", ".join(wrong))
+    else:
+        print("Yay! Your frame lines up with the target.")
+    return fig
