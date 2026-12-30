@@ -1,8 +1,8 @@
 # Introduction to Homogeneous Transformations & Robot Kinematics
 
-Jennifer Kay, Rowan University Computer Science Department
+Jennifer S. Kay, Rowan University Computer Science Department, kay@rowan.edu
 
-An interactive version of the 2020 tutorial, written as Jupyter notebooks. **This is a work in progress.**
+An interactive version of the [claude: add hyperlink to 2020 tutorial within github whenever you mention it, like here:] 2020 tutorial, written as Jupyter notebooks. **This is a work in progress.**
 
 ## Read and run the notebooks
 
