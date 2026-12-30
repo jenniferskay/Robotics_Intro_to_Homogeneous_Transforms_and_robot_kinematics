@@ -16,7 +16,9 @@ WHAT'S IN THIS FILE
   3. Comparing             isCloseToEqual, roundExpr
   4. Drawing               createNewBlank3DFigure, draw3DFrame, plot3DPoint, ...
   5. Live figures          spinFrame, walkThrough, showTwoFrames, showCube, ...
-  6. Practice checkers     showAttempt, checkRightHanded
+                           showTakeoff, showSamePoint, showArm
+  6. Practice checkers     showAttempt, checkRightHanded, checkDrawing, ...
+                           checkLocation, checkWidget
 
 THINGS TO KNOW BEFORE YOU READ THE CODE
   * A frame and a transform are both 4x4 matrices. Columns 0, 1, and 2 are the
@@ -411,7 +413,7 @@ def isCloseToEqual(thingOne, thingTwo, num_decimal_places=3):
 #     fig.show()
 
 # Where the viewer is standing. This makes frames look like the drawings in the
-# tutorial: x points out of the page, y points right, and z points up.
+# tutorial: x points out of the screen and towards you, y points right, and z points up.
 # "orthographic" means that things don't look smaller when they're farther away.
 _CAMERA = dict(eye=dict(x=2.0, y=0.85, z=0.8), projection=dict(type="orthographic"))
 
@@ -614,12 +616,14 @@ def _matrixText(m):
     return "<br>".join(" ".join(f"{v:6.2f}".replace(" ", "&nbsp;") for v in row) for row in m)
 
 
-def _note(text, matrix=None):
+def _note(text, matrix=None, hint=None):
     """
     Purpose:  Make the words in the top left of a figure and, if we want one, the
               matrix in the top right.
     Inputs:   text   - the words
               matrix - a 4x4 matrix, or None to leave it out
+              hint   - red words at the bottom that tell the reader what to do,
+                       or None to leave them out
     Returns:  A list of plotly labels
     """
     notes = [dict(text=text, x=0.02, y=0.99, xref="paper", yref="paper", xanchor="left", yanchor="top",
@@ -629,10 +633,13 @@ def _note(text, matrix=None):
                           xanchor="right", yanchor="top", align="left", showarrow=False,
                           bgcolor="rgba(255,255,255,0.85)", bordercolor=seven, borderpad=6,
                           font=dict(size=13, family="Courier New, monospace")))
+    if hint:
+        notes.append(dict(text=f"<b>{hint}</b>", x=0.5, y=0, xref="paper", yref="paper", xanchor="center",
+                          yanchor="bottom", showarrow=False, font=dict(size=16, color=two)))
     return notes
 
 
-def _addSlider(fig, states, active, axisLength, prefix=None):
+def _addSlider(fig, states, active, axisLength, prefix=None, hint="Drag the slider"):
     """
     Purpose:  Add a moving frame to a figure, and a slider to control it.
     Inputs:   fig        - a figure that already has everything that stays still
@@ -643,6 +650,7 @@ def _addSlider(fig, states, active, axisLength, prefix=None):
               active     - which position to start at
               axisLength - how long the moving frame's arrows are
               prefix     - words to show before the current label, or None
+              hint       - red words above the slider that say what to do
     Returns:  The same figure, with the slider added
     How:      See "HOW THE SLIDERS WORK" above. Each slider position stores the
               new arrow locations, labels, and words.
@@ -661,15 +669,17 @@ def _addSlider(fig, states, active, axisLength, prefix=None):
         traces = _frameTraces(frame, one, axisLength)
         changes = {key: [getattr(t, key) for t in traces] for key in ("x", "y", "z")}
         return dict(label=label, method="update",
-                    args=[changes, {"annotations": _note(text, matrix),
+                    args=[changes, {"annotations": _note(text, matrix, hint),
                                     "scene.annotations": labels(frame, name)}, moving])
 
     fig.layout.scene.annotations = labels(*states[active][1:3])
+    fig.layout.scene.domain.y = [0.08, 1]       # leave room at the bottom for the hint
     fig.update_layout(
-        annotations=_note(states[active][3], states[active][4]),
+        annotations=_note(states[active][3], states[active][4], hint),
         margin=dict(l=0, r=0, t=10, b=0),
         sliders=[dict(active=active, x=0.05, len=0.9, pad=dict(t=10, b=10),
-                      currentvalue=dict(visible=prefix is not None, prefix=prefix or "", font=dict(size=15)),
+                      currentvalue=dict(visible=prefix is not None, prefix=prefix or "", font=dict(size=18)),
+                      font=dict(size=16),
                       steps=[step(*state) for state in states])])
     return fig
 
@@ -722,15 +732,16 @@ def spinFrame(axis="z", startName="k", start=0, startFrame=None, showMatrix=True
     Example:  spinFrame("x").show()
     """
     startFrame = identityTransform() if startFrame is None else np.array(startFrame, dtype=float)
-    fig, ax = createNewBlank3DFigure(xLim=(-1.3, 1.3), yLim=(-1.3, 1.3), zLim=(-1.3, 1.3), height=560)
+    fig, ax = createNewBlank3DFigure(xLim=(-1.3, 1.3), yLim=(-1.3, 1.3), zLim=(-1.3, 1.3), height=430)
     draw3DFrame(ax, startFrame, labelExtra=startName, colorChoice=seven, axisLength=1)
     angles = list(range(-180, 181, 15))
     states = []
     for a in angles:
         rotation = _degrees(axis, a)
-        states.append((f"{a}°", startFrame @ rotation, "", f"Rot {axis} ({a}°)",
+        states.append((f"{a}°", startFrame @ rotation, "", f"Rot {axis} ({a}°)" if showMatrix else f"Rotated {a}° about {axis}",
                        rotation if showMatrix else None))
-    return _addSlider(fig, states, angles.index(start), 0.85, f"Rotation about {axis}: ")
+    return _addSlider(fig, states, angles.index(start), 0.85, f"Rotation about {axis}: ",
+                      f"Drag the slider to rotate the blue axes about {axis}")
 
 
 def walkThrough(steps, axes="moving", start=None, startName="w", endName="g", about=None):
@@ -785,17 +796,17 @@ def walkThrough(steps, axes="moving", start=None, startName="w", endName="g", ab
     reach = np.array([s[1][:3, 3] for s in states] + [about[:3, 3]])
     low, high = reach.min(axis=0) - 2.0, reach.max(axis=0) + 2.0
     fig, ax = createNewBlank3DFigure(xLim=(low[0], high[0]), yLim=(low[1], high[1]),
-                                     zLim=(low[2], high[2]), height=560)
+                                     zLim=(low[2], high[2]), height=450)
     draw3DFrame(ax, start, labelExtra=startName, colorChoice=seven, axisLength=1.6, dashed=True)
     if not np.allclose(about, start):
         draw3DFrame(ax, about, labelExtra=endName, colorChoice=five, axisLength=1.6)
         for i, s in enumerate(states):
             states[i] = (s[0], s[1], startName, s[3], s[4])
-    return _addSlider(fig, states, 0, 1.6)
+    return _addSlider(fig, states, 0, 1.6, hint="Drag the slider to watch each step")
 
 
-# Which way each word points in our drawings, where x is out of the page,
-# y is right, and z is up
+# Which way each word points. Here "out" is along x, "right" is along y, and "up"
+# is along z.
 _DIRECTIONS = {"out": (1, 0, 0), "into": (-1, 0, 0), "right": (0, 1, 0),
                "left": (0, -1, 0), "up": (0, 0, 1), "down": (0, 0, -1)}
 
@@ -804,8 +815,8 @@ def frameFromWords(x, y, z):
     """
     Purpose:  Describe which way a frame's axes point using words, not numbers.
     Inputs:   x, y, z - each one is "out", "into", "right", "left", "up", or "down".
-                        "out" is out of the page towards you, and "into" is into
-                        the page away from you.
+                        "out" is out of the screen and towards you, and "into" is
+                        into the screen and away from you.
     Returns:  A 4x4 transform with its origin at (0, 0, 0)
     How:      Look up the direction for each word and use them as the columns.
     Example:  frameFromWords(x="right", y="out", z="down")
@@ -849,53 +860,56 @@ def _cubeFace(corner, sideOne, sideTwo, color, dotColor=None):
     return pieces
 
 
-def showCube(height=520):
+def showCube(height=400):
     """
     Purpose:  Show that one flat drawing of three axes can mean two different
-              3-D frames, using the open cube from Figures 3 and 4.
+              3-D frames. These are Figures 1.5 and 1.6, the live views of Figures 1.3 and 1.4.
     Inputs:   height - the height of the picture in pixels
-    Returns:  A figure with a button for each figure
-    How:      The cube never changes. Each button moves the viewer (above or below
-              the cube) and shows a different set of axes. In Figure 4, the origin is
-              at the back of the cube and x comes out towards you. In Figure 3, the
-              origin is at the front and x goes in, away from you. We chose the two
-              viewing positions so that both sets of axes look the same on the screen.
+    Returns:  A figure with two cubes, side by side. Each one turns separately.
+    How:      Both cubes are the same. On the left, the viewer is below the cube, the
+              origin is at the front, and x goes in, away from you. On the right, the
+              viewer is above the cube, the origin is at the back, and x comes out
+              towards you. We chose the two viewing positions so that both sets of
+              axes look the same on the screen until you turn them.
     """
-    fig, ax = createNewBlank3DFigure(xLim=(-1, 2), yLim=(-0.7, 2), zLim=(-0.9, 2.2), height=height)
-    pink, yellow, purple = "#FA80B4", "#FFE080", "#8B1A8B"
+    pink, yellow, purple, blue = "#FA80B4", "#FFE080", "#8B1A8B", "#1010F0"
     # The front (at x = 1) is missing so that we can see inside
-    for face in (_cubeFace((0, 0, 0), (0, 1, 0), (0, 0, 1), "black"),                 # back
-                 _cubeFace((0, 0, 0), (1, 0, 0), (0, 0, 1), pink),                    # left side
-                 _cubeFace((0, 1, 0), (1, 0, 0), (0, 0, 1), pink),                    # right side
-                 _cubeFace((0, 0, 1), (1, 0, 0), (0, 1, 0), yellow, "#A8641E"),       # top
-                 _cubeFace((0, 0, 0), (1, 0, 0), (0, 1, 0), purple, "#F0C8F0")):      # bottom
-        fig.add_traces(face)
-    cubeCount = len(fig.data)
-    fromAbove = makeTransform((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0))
+    faces = (_cubeFace((0, 0, 0), (0, 1, 0), (0, 0, 1), "black")                      # back
+             + _cubeFace((0, 0, 0), (1, 0, 0), (0, 0, 1), pink)                       # left side
+             + _cubeFace((0, 1, 0), (1, 0, 0), (0, 0, 1), pink)                       # right side
+             + _cubeFace((0, 0, 1), (1, 0, 0), (0, 1, 0), yellow, "#A8641E")          # top
+             + _cubeFace((0, 0, 0), (1, 0, 0), (0, 1, 0), purple, "#F0C8F0"))         # bottom
     fromBelow = makeTransform((-1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 0))
-    for frame in (fromBelow, fromAbove):
-        fig.add_traces(_frameTraces(frame, "#1010F0", 1.55))
+    fromAbove = makeTransform((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0))
 
-    def view(text, frame, showBelow):
-        """One button: where the viewer stands, and which axes to show."""
-        up = -1 if showBelow else 1
-        camera = dict(eye=dict(x=2.0, y=0.85 * up, z=0.8 * up), projection=dict(type="orthographic"))
-        visible = [True] * cubeCount + [showBelow] * 2 + [not showBelow] * 2
-        return dict(label=text, method="update",
-                    args=[{"visible": visible},
-                          {"scene.camera": camera,
-                           "scene.annotations": _frameLabels(frame, "", "#1010F0", 1.55, 1.1)}])
-
-    buttons = [view("Figure 3: from below", fromBelow, True), view("Figure 4: from above", fromAbove, False)]
-    # Start with the Figure 3 view
-    for trace, shown in zip(fig.data, buttons[0]["args"][0]["visible"]):
-        trace.visible = shown
-    fig.layout.scene.camera = buttons[0]["args"][1]["scene.camera"]
-    fig.layout.scene.annotations = buttons[0]["args"][1]["scene.annotations"]
-    fig.update_layout(updatemenus=[dict(type="buttons", direction="right", x=0.02, y=0.99, xanchor="left",
-                                        yanchor="top", showactive=True, active=0, buttons=buttons)])
-    # Hide the background grid, because it would give away the answer
-    fig.update_scenes(xaxis_visible=False, yaxis_visible=False, zaxis_visible=False)
+    # Plotly calls each 3-D picture a "scene". Ours are named scene and scene2.
+    fig = go.Figure()
+    titles = []
+    for name, frame, up, sides, title in (
+            ("scene", fromBelow, -1, [0, 0.48],
+             "<b>Figure 1.5: live view of Figure 1.3</b><br>x points towards the back of the cube"),
+            ("scene2", fromAbove, 1, [0.52, 1],
+             "<b>Figure 1.6: live view of Figure 1.4</b><br>x points towards the front of the cube")):
+        for piece in faces + _frameTraces(frame, blue, 1.55):
+            piece = go.Figure(piece).data[0]        # a copy, so that each scene has its own
+            piece.scene = name
+            fig.add_trace(piece)
+        # Hide the background grid, because it would give away the answer
+        hidden = dict(visible=False)
+        fig.update_layout({name: dict(
+            domain=dict(x=sides, y=[0.06, 0.86]), aspectmode="manual", aspectratio=dict(x=2.25, y=2.25, z=2.25),
+            xaxis=dict(range=[-1.05, 2.05], **hidden), yaxis=dict(range=[-1.05, 2.05], **hidden),
+            zaxis=dict(range=[-0.8, 2.3], **hidden),
+            camera=dict(eye=dict(x=2.0, y=0.85 * up, z=0.8 * up), projection=dict(type="orthographic")),
+            annotations=_frameLabels(frame, "", blue, 1.55, 1.12))})
+        titles.append(dict(text=title, x=sum(sides) / 2, y=1, xref="paper", yref="paper", xanchor="center",
+                           yanchor="top", showarrow=False, font=dict(size=16)))
+    hint = dict(text="<b>Drag each cube to turn it</b>", x=0.5, y=0, xref="paper", yref="paper",
+                xanchor="center", yanchor="bottom", showarrow=False, font=dict(size=16, color=two))
+    fig.update_layout(height=height, showlegend=False, paper_bgcolor="white", annotations=titles + [hint],
+                      margin=dict(l=0, r=0, t=10, b=5),
+                      modebar=dict(remove=["toImage", "zoom3d", "pan3d", "orbitRotation", "tableRotation",
+                                           "resetCameraLastSave3d", "hoverClosest3d"]))
     return fig
 
 
@@ -908,10 +922,13 @@ def _tickLines(frame, axis, along, count, startAt=(0, 0, 0)):
               count   - how many ticks
               startAt - where to start counting from, in the frame's coordinates
     Returns:  A list of points for plotly, with None between the ticks
+    How:      Ticks that point in and out of the screen look very short, because we
+              see them almost end-on. We make those longer so you can see them.
     """
+    size = 0.45 if abs(frame[0, along]) > 0.5 else 0.18
     points = []
     for n in range(1, count + 1):
-        for end in (-0.18, 0.18):
+        for end in (-size, size):
             p = np.array(startAt, dtype=float)
             p[axis] += n
             p[along] += end
@@ -920,7 +937,28 @@ def _tickLines(frame, axis, along, count, startAt=(0, 0, 0)):
     return points
 
 
-def showPointOnAxes(point=(2, 3, 4), frame=None, ground="xy", height=560):
+def _bigAxes(frame, length, height):
+    """
+    Purpose:  Start a figure with one long set of axes, ready for tick marks.
+    Inputs:   frame  - which way the axes point, as a 4x4 transform
+              length - how long each axis is
+              height - the height of the picture in pixels
+    Returns:  (fig, ax), the same as createNewBlank3DFigure
+    How:      Find the smallest box that holds the origin and the ends of all three
+              axes, and make a figure that size.
+    """
+    ends = np.array([[0, 0, 0]] + [length * 1.12 * frame[:3, i] for i in range(3)])
+    low, high = ends.min(axis=0) - 0.5, ends.max(axis=0) + 0.5
+    fig, ax = createNewBlank3DFigure(xLim=(low[0], high[0]), yLim=(low[1], high[1]),
+                                     zLim=(low[2], high[2]), height=height)
+    # Shrink the picture a little so that the ends of the axes don't get cut off
+    ratio = fig.layout.scene.aspectratio
+    fig.update_layout(scene_aspectratio=dict(x=ratio.x * 0.72, y=ratio.y * 0.72, z=ratio.z * 0.72))
+    draw3DFrame(ax, frame, axisLength=length, colorChoice="#333333", plotOrigin=False, labelOffset=1.08)
+    return fig, ax
+
+
+def showPointOnAxes(point=(2, 3, 4), frame=None, ground="xy", height=440):
     """
     Purpose:  Show how to plot a point on 3-D axes, one step at a time.
     Inputs:   point  - the three coordinates. This works best with whole numbers
@@ -941,15 +979,7 @@ def showPointOnAxes(point=(2, 3, 4), frame=None, ground="xy", height=560):
     g1, g2 = ("xyz".index(letter) for letter in ground)
     other = 3 - g1 - g2                     # 0 + 1 + 2 is 3, so this is the axis that's left
     length = max(5, *point) + 1.3
-    # Everything we draw is between the origin and the arrow tips
-    ends = np.array([[0, 0, 0]] + [length * 1.12 * frame[:3, i] for i in range(3)])
-    low, high = ends.min(axis=0) - 0.5, ends.max(axis=0) + 0.5
-    fig, ax = createNewBlank3DFigure(xLim=(low[0], high[0]), yLim=(low[1], high[1]),
-                                     zLim=(low[2], high[2]), height=height)
-    # Shrink the picture a little so that the ends of the axes don't get cut off
-    ratio = fig.layout.scene.aspectratio
-    fig.update_layout(scene_aspectratio=dict(x=ratio.x * 0.72, y=ratio.y * 0.72, z=ratio.z * 0.72))
-    draw3DFrame(ax, frame, axisLength=length, colorChoice="#333333", plotOrigin=False, labelOffset=1.08)
+    fig, ax = _bigAxes(frame, length, height)
 
     def lines(points, color, width):
         """A plotly line through a list of points."""
@@ -960,7 +990,7 @@ def showPointOnAxes(point=(2, 3, 4), frame=None, ground="xy", height=560):
         """The spot you get to by moving along the named axes, as in place(x=2, y=3)."""
         return (frame @ makePoint(*[moves.get(letter, 0) for letter in "xyz"])).ravel()[:3]
 
-    # Ticks on the axis that's left should go sideways on the page, so use whichever
+    # Ticks on the axis that's left should go sideways on the screen, so use whichever
     # groundplane axis points more to the left or right
     sideways = max((g1, g2), key=lambda i: abs(frame[1, i]))
     ticks = [_tickLines(frame, g1, g2, 5), _tickLines(frame, g2, g1, 5), _tickLines(frame, other, sideways, 5)]
@@ -991,45 +1021,568 @@ def showPointOnAxes(point=(2, 3, 4), frame=None, ground="xy", height=560):
              f"Step 2: draw a line through {where}<br>parallel to the {n3} axis, and add tick marks",
              f"Step 3: go {v3} along that line and plot the point"]
     shownAfter = [0, 1, 3, 4]               # how many of the extra pieces each position shows
+    hint = "Drag the slider to plot the point one step at a time"
     steps = []
     for n, text in enumerate(words):
         visible = [i < always + shownAfter[n] for i in range(len(fig.data))]
         steps.append(dict(label="axes" if n == 0 else f"step {n}", method="update",
                           args=[{"visible": visible},
-                                {"annotations": _note(text),
+                                {"annotations": _note(text, hint=hint),
                                  "scene.annotations": axisLabels + (pointLabel if n == 3 else [])}]))
+    fig.layout.scene.domain.y = [0.08, 1]       # leave room at the bottom for the hint
     # Start with just the axes
     for i, trace in enumerate(fig.data):
         trace.visible = i < always
-    fig.update_layout(annotations=_note(words[0]), margin=dict(l=0, r=0, t=10, b=0),
+    fig.update_layout(annotations=_note(words[0], hint=hint), margin=dict(l=0, r=0, t=10, b=0),
                       sliders=[dict(active=0, x=0.05, len=0.9, pad=dict(t=10, b=10),
-                                    currentvalue=dict(visible=False), steps=steps)])
+                                    currentvalue=dict(visible=False), font=dict(size=18), steps=steps)])
     return fig
 
 
+# ---------------------- The airport and the robot arm ----------------------
+
+def _box(low, high, color):
+    """
+    Purpose:  Make a solid box with sides parallel to the axes.
+    Inputs:   low, high - opposite corners of the box, 3 numbers each
+              color     - the color of the box
+    Returns:  A list with one plotly object
+    How:      List the 8 corners, and then make two triangles for each of the 6 sides.
+    """
+    corners = [[(low, high)[a][0], (low, high)[b][1], (low, high)[c][2]]
+               for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+    x, y, z = zip(*corners)
+    i, j, k = zip((0, 1, 3), (0, 3, 2), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+                  (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 3, 7), (1, 7, 5))
+    return [go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color=color, hoverinfo="skip", flatshading=True)]
+
+
+def _planeTraces(frame):
+    """
+    Purpose:  Draw a simple airplane.
+    Inputs:   frame - the plane coordinate frame, as a 4x4 transform
+    Returns:  A list with two plotly objects: the body, and the wings and tail
+    How:      First we describe the plane in plane coordinates, where the nose is at
+              (0, 0, 0), x points towards the top of the plane, y points to the
+              captain's right, and z points out the front. Then we multiply every
+              point by the frame to find out where to draw it.
+    """
+    def place(points):
+        """Convert points from plane coordinates to tower coordinates."""
+        return (np.array(frame, dtype=float) @ np.array([[*p, 1] for p in points], dtype=float).T)[:3]
+
+    # The body: rings of 12 points, each with a (distance from the nose, radius, height)
+    rings, sides = [(0, 0.05, 0), (-2, 1.1, 0), (-5, 1.6, 0), (-15, 1.6, 0), (-21, 0.3, 0.9)], 12
+    points = [(height + radius * math.cos(t), radius * math.sin(t), z) for z, radius, height in rings
+              for t in np.linspace(0, 2 * math.pi, sides, endpoint=False)]
+    faces = []
+    for ring in range(len(rings) - 1):
+        for n in range(sides):
+            a, b = ring * sides + n, ring * sides + (n + 1) % sides
+            faces += [(a, b, a + sides), (b, b + sides, a + sides)]
+    x, y, z = place(points)
+    i, j, k = zip(*faces)
+    body = go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color="#DCE6F2", hoverinfo="skip")
+    # Two wings, two small wings at the back, and the tail. Each one is a flat shape with 4 corners.
+    shapes = [[(-0.4, side * 1, -8), (-0.4, side * 11, -13), (-0.4, side * 11, -14.5), (-0.4, side * 1, -12.5)]
+              for side in (1, -1)]
+    shapes += [[(1, side * 0.3, -18), (1, side * 4, -20.5), (1, side * 4, -21.5), (1, side * 0.3, -21)]
+               for side in (1, -1)]
+    shapes += [[(1.2, 0, -16.5), (6, 0, -20.5), (6, 0, -22), (1, 0, -21)]]
+    x, y, z = place([p for shape in shapes for p in shape])
+    faces = [(4 * n + a, 4 * n + b, 4 * n + c) for n in range(len(shapes)) for a, b, c in ((0, 1, 2), (0, 2, 3))]
+    i, j, k = zip(*faces)
+    wings = go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color="#8FA9C9", hoverinfo="skip",
+                      lighting=dict(ambient=0.9, diffuse=0.2))
+    return [body, wings]
+
+
+# The plane frame when the plane is parked on the runway, relative to the tower. The
+# plane's x axis points up, its y axis points West, and its z axis points South, back
+# towards the tower. Its nose is at (50, 5, 0).
+_PARKED = ((0, 0, 1), (0, 1, 0), (-1, 0, 0), (50, 5, 0))
+
+
+def _airport(height=470):
+    """
+    Purpose:  Start a figure with the ground, the control tower, and the tower's axes.
+    Inputs:   height - the height of the picture in pixels
+    Returns:  (fig, ax), the same as createNewBlank3DFigure
+    How:      This time the viewer stands so that the picture looks like the drawings of
+              the airport: x points right, y points into the screen, and z points up.
+    """
+    fig, ax = createNewBlank3DFigure(xLim=(-8, 76), yLim=(-10, 34), zLim=(-3, 33), height=height)
+    ratio = fig.layout.scene.aspectratio
+    fig.update_layout(scene_aspectratio=dict(x=ratio.x * 1.18, y=ratio.y * 1.18, z=ratio.z * 1.18))
+    fig.layout.scene.camera.eye = dict(x=0.45, y=-2.15, z=0.7)
+    fig.layout.scene.camera.center = dict(x=0, y=0, z=-0.08)
+    fig.add_traces([go.Mesh3d(x=[-8, 76, 76, -8], y=[-10, -10, 34, 34], z=[-1.7] * 4, i=[0, 0], j=[1, 2],
+                              k=[2, 3], color="#EEF1E6", hoverinfo="skip", lighting=dict(ambient=1, diffuse=0))])
+    # The base of the tower is at the origin, so the building stands right next to it
+    fig.add_traces(_box((-7.5, -3, -1.7), (-0.5, 3, 7), "#B9BDC4") + _box((-5.2, -1.2, 7), (-2.8, 1.2, 12), "#9BA1AB")
+                   + _box((-7, -2.6, 12), (-1, 2.6, 15), "#7F8793"))
+    draw3DFrame(ax, identityTransform(), labelExtra="-t", colorChoice="#333333", axisLength=21, blobSize=30)
+    return fig, ax
+
+
+def _format(point):
+    """
+    Purpose:  Write a point as text, such as (50, 5, 0).
+    Inputs:   point - a point from makePoint
+    Returns:  A string, with whole numbers written without a decimal point
+    How:      Round to one decimal place. Adding 0 turns -0 into 0.
+    """
+    return "(" + ", ".join(f"{round(float(v), 1) + 0:g}" for v in np.array(point, dtype=float).ravel()[:3]) + ")"
+
+
+def _addPictureSlider(fig, pictures, hint, active=0, top=1, wordsAt=1):
+    """
+    Purpose:  Add a slider that switches between pictures.
+    Inputs:   fig      - a figure that already has everything that stays still
+              pictures - one (label, traces, labels, words) for each slider position.
+                         traces is a list of plotly objects, and labels comes from
+                         _frameLabels. Every picture needs the same number of each.
+              hint     - red words above the slider that say what to do
+              active   - which position to start at
+              top      - how high up the 3-D picture goes, from 0 to 1
+              wordsAt  - how high up the words start, from 0 to 1
+    Returns:  The same figure, with the slider added
+    How:      See "HOW THE SLIDERS WORK" above.
+    """
+    def note(words):
+        """Make the words and the red hint for one picture."""
+        notes = _note(words, hint=hint)
+        notes[0]["y"] = wordsAt
+        return notes
+
+    still = [a.to_plotly_json() for a in fig.layout.scene.annotations]
+    first = len(fig.data)
+    fig.add_traces(pictures[active][1])
+    moving = list(range(first, len(fig.data)))
+    steps = [dict(label=label, method="update",
+                  args=[{key: [getattr(t, key) for t in traces] for key in ("x", "y", "z")},
+                        {"annotations": note(words), "scene.annotations": still + labels}, moving])
+             for label, traces, labels, words in pictures]
+    fig.layout.scene.annotations = still + pictures[active][2]
+    fig.layout.scene.domain.y = [0.08, top]
+    fig.update_layout(annotations=note(pictures[active][3]), margin=dict(l=0, r=0, t=10, b=0),
+                      sliders=[dict(active=active, x=0.05, len=0.9, pad=dict(t=10, b=10), steps=steps,
+                                    currentvalue=dict(visible=False), font=dict(size=16))])
+    return fig
+
+
+def showTakeoff(height=520):
+    """
+    Purpose:  Show that the nose of the plane is always at (0, 0, 0) in plane
+              coordinates, but that its location in tower coordinates changes.
+    Inputs:   height - the height of the picture in pixels
+    Returns:  A figure with a slider
+    How:      The plane goes from (50, 5, 0) to (30, 15, 10) in 10 small moves, tilting
+              its nose up as it climbs. For each one we work out the plane frame, F.
+              F converts plane coordinates to tower coordinates, and its inverse
+              converts tower coordinates to plane coordinates.
+    """
+    fig, ax = _airport(height)
+    pictures = []
+    moves = 10
+    for n in range(moves + 1):
+        part = n / moves
+        climb = max(0, (part - 0.2) / 0.8)              # stay on the ground for the first 2 moves
+        location = doTrans(50 - 20 * part, 5 + 10 * part, 10 * climb)
+        F = location @ makeTransform(*_PARKED[:3], (0, 0, 0)) @ degreesRotY(20 * min(1, 2 * climb))
+        nose, base = F @ makePoint(0, 0, 0), np.linalg.inv(F) @ makePoint(0, 0, 0)
+        words = (f"<b>The nose of the plane</b> is at {_format(np.linalg.inv(F) @ nose)} in plane coordinates<br>"
+                 f"and at <b>{_format(nose)}</b> in tower coordinates.<br>"
+                 "<b>The base of the tower</b> is at (0, 0, 0) in tower coordinates<br>"
+                 f"and at <b>{_format(base)}</b> in plane coordinates.")
+        label = {0: "Figure 2.1", moves: "Figure 2.2"}.get(n, "")
+        pictures.append((label, _planeTraces(F) + _frameTraces(F, one, 15), _frameLabels(F, "p", one, 15), words))
+    return _addPictureSlider(fig, pictures, "Drag the slider to make the plane take off", top=0.84)
+
+
+def showSamePoint(point=(25, 20, 8), height=500):
+    """
+    Purpose:  Show that converting a point doesn't move it. We just measure to the same
+              place from a different origin, along different axes.
+    Inputs:   point  - the location of the bird, in tower coordinates
+              height - the height of the picture in pixels
+    Returns:  A figure with a button for each coordinate frame
+    How:      Draw the path from the origin to the bird, going along the x axis, then the
+              y direction, then the z direction, once for each frame. The buttons choose
+              which path you can see. The bird is always there.
+    """
+    fig, ax = _airport(height)
+    F = makeTransform(*_PARKED)
+    fig.add_traces(_planeTraces(F))
+    draw3DFrame(ax, F, labelExtra="-p", colorChoice=one, axisLength=15, blobSize=30)
+    bird = makePoint(*point)
+    x, y, z = bird.ravel()[:3]
+    fig.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers", hoverinfo="skip",
+                               marker=dict(size=9, color=two)))
+    still = [a.to_plotly_json() for a in fig.layout.scene.annotations]
+    still.append(dict(x=x, y=y, z=z, text="<b>bird</b>", showarrow=False, yshift=16, font=dict(color=two, size=16)))
+    always = len(fig.data)
+    buttons = []
+    for n, (name, frame, short) in enumerate((("tower", identityTransform(), "t"), ("plane", F, "p"))):
+        a, b, c = (np.linalg.inv(frame) @ bird).ravel()[:3]
+        corners = [(frame @ makePoint(*p)).ravel()[:3] for p in ((0, 0, 0), (a, 0, 0), (a, b, 0), (a, b, c))]
+        px, py, pz = zip(*corners)
+        fig.add_trace(go.Scatter3d(x=px, y=py, z=pz, mode="lines", hoverinfo="skip", visible=n == 0,
+                                   line=dict(color=two, width=8)))
+        # Put the distance in the middle of each part of the path
+        distances = [dict(x=m[0], y=m[1], z=m[2], showarrow=False, font=dict(color=two, size=15),
+                          bgcolor="rgba(255,255,255,0.8)", text=f"<b>{letter}<sub>{short}</sub> = {d:g}</b>")
+                     for letter, d, m in zip("xyz", (a, b, c),
+                                             [(p + q) / 2 for p, q in zip(corners[:-1], corners[1:])])]
+        words = f"The bird is at {_format((a, b, c))} in <b>{name} coordinates</b>"
+        visible = [True] * always + [n == 0, n == 1]
+        buttons.append(dict(label=f"Use {name} coordinates", method="update",
+                            args=[{"visible": visible}, {"scene.annotations": still + distances,
+                                                         "annotations": _pathNote(words)}]))
+    fig.layout.scene.annotations = buttons[0]["args"][1]["scene.annotations"]
+    fig.layout.scene.domain.y = [0.06, 0.88]
+    fig.update_layout(annotations=buttons[0]["args"][1]["annotations"], updatemenus=[dict(
+        type="buttons", direction="right", x=0.02, y=1, xanchor="left", yanchor="top", showactive=True,
+        font=dict(size=16), buttons=buttons)])
+    return fig
+
+
+def _pathNote(words):
+    """
+    Purpose:  Make the words for showSamePoint, below its buttons.
+    Inputs:   words - what to say about the bird
+    Returns:  A list of plotly labels
+    """
+    notes = _note(words, hint="Click each button, and watch the bird")
+    notes[0]["y"] = 0.88
+    return notes
+
+
+# The arm: where the joint is, how long the second part of the arm is, and where the
+# widget is, all in world coordinates or units
+_JOINT_X, _GRIPPER_X, _WIDGET = 9, 9, (17, -4, 0)
+
+
+def showArm(start=30, height=500):
+    """
+    Purpose:  Turn the joint of a simple robot arm, and see which coordinates of the
+              widget change.
+    Inputs:   start  - the angle of the joint to start with. Use a multiple of 15.
+              height - the height of the picture in pixels
+    Returns:  A figure with a slider
+    How:      World coordinates have x to the right, y up, and z out of the screen. We
+              find each frame relative to the world, and use its inverse to convert the
+              widget from world coordinates to that frame:
+                  joint:    Trans(9, 0, 0), then Rot z(angle)
+                  gripper:  the joint frame, then Trans(9, 0, 0)
+              The camera is bolted down, so its frame never changes.
+    """
+    # Our pictures have x out, y right, and z up, so turn the whole world to match the drawing
+    view = frameFromWords(x="right", y="up", z="out")
+    widget = makePoint(*_WIDGET)
+    tilt = math.radians(35)
+    camera = makeTransform((math.sin(tilt), math.cos(tilt), 0), (0, 0, 1), (math.cos(tilt), -math.sin(tilt), 0),
+                           (-3, 8, 0))
+    fig, ax = createNewBlank3DFigure(xLim=(-7, 7), yLim=(-7, 23), zLim=(-9, 15), height=height)
+    ratio = fig.layout.scene.aspectratio
+    fig.update_layout(scene_aspectratio=dict(x=ratio.x * 1.2, y=ratio.y * 1.2, z=ratio.z * 1.2))
+    fig.update_scenes(xaxis_visible=False, yaxis_visible=False, zaxis_visible=False)
+    fig.layout.scene.camera.eye = dict(x=2.2, y=0.5, z=0.55)
+    fig.layout.scene.camera.center = dict(x=0, y=0, z=0)
+
+    def bar(fromFrame, length):
+        """One part of the arm: a thick line along the x axis of a frame."""
+        ends = [(view @ fromFrame @ makePoint(d, 0, 0)).ravel()[:3] for d in (0, length)]
+        x, y, z = zip(*ends)
+        return go.Scatter3d(x=x, y=y, z=z, mode="lines", hoverinfo="skip", line=dict(color=seven, width=26))
+
+    fig.add_trace(bar(identityTransform(), _JOINT_X))
+    draw3DFrame(ax, view, labelExtra="-w", colorChoice="#333333", axisLength=4, blobSize=30)
+    draw3DFrame(ax, view @ camera, labelExtra="-c", colorChoice=five, axisLength=3.5, blobSize=30)
+    x, y, z = (view @ widget).ravel()[:3]
+    fig.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers", hoverinfo="skip",
+                               marker=dict(size=11, color=two, symbol="square")))
+    words3D = [("widget", widget, two, 0, -22), ("camera", camera @ makePoint(0, 0, 0), five, -42, 8)]
+    for text, where, color, right, up in words3D:
+        x, y, z = (view @ where).ravel()[:3]
+        _addLabels(fig, [dict(x=x, y=y, z=z, text=f"<b>{text}</b>", showarrow=False, xshift=right, yshift=up,
+                              font=dict(color=color, size=15))])
+    pictures = []
+    angles = list(range(-45, 91, 15))
+    for angle in angles:
+        joint = doTrans(_JOINT_X, 0, 0) @ degreesRotZ(angle)
+        gripper = joint @ doTrans(_GRIPPER_X, 0, 0)
+        # The gripper's two fingers, drawn as one line in gripper coordinates
+        fingers = [(view @ gripper @ makePoint(*p)).ravel()[:3]
+                   for p in ((1.6, 1.3, 0), (0, 1.3, 0), (0, -1.3, 0), (1.6, -1.3, 0))]
+        fx, fy, fz = zip(*fingers)
+        traces = [bar(joint, _GRIPPER_X),
+                  go.Scatter3d(x=fx, y=fy, z=fz, mode="lines", hoverinfo="skip", line=dict(color="#777777", width=12))]
+        traces += _frameTraces(view @ joint, one, 3.5) + _frameTraces(view @ gripper, six, 3.5)
+        labels = _frameLabels(view @ joint, "j", one, 3.5) + _frameLabels(view @ gripper, "g", six, 3.5)
+        words = "<b>The widget's location</b>" + "".join(
+            f"<br>in {name} coordinates: {_format(np.linalg.inv(frame) @ widget)}"
+            for name, frame in (("world", identityTransform()), ("camera", camera), ("joint", joint),
+                                ("gripper", gripper)))
+        pictures.append((f"{angle}°", traces, labels, words))
+    return _addPictureSlider(fig, pictures, "Drag the slider to turn the joint", angles.index(start),
+                             wordsAt=0.4)
+
+
 # ============================ Practice checkers ============================
+
+# For the airport practice: a name, the frame the question gives, and the location in
+# tower coordinates
+_AIRPORT_THINGS = {"truck": ("fuel truck", "tower", (40, 5, 0)), "drone": ("drone", "tower", (50, 5, 10)),
+                   "tail": ("tail of the plane", "plane", (70, 5, 0)), "mechanic": ("mechanic", "plane", (38, 13, 0))}
+
+
+def checkLocation(thing, answer):
+    """
+    Purpose:  Check your answer about where something at the airport is.
+    Inputs:   thing  - "truck", "drone", "tail", or "mechanic"
+              answer - the location in the other coordinate frame, as three numbers in
+                       parentheses. Use "?" for any you haven't answered yet.
+    Returns:  A figure that shows where the thing is. It also prints a message.
+    How:      We know the location in tower coordinates. The inverse of the plane frame
+              converts it to plane coordinates. Then we compare one number at a time.
+    Example:  checkLocation("truck", (1, 2, 3)).show()
+    """
+    if thing not in _AIRPORT_THINGS:
+        raise ValueError("Choose one of these: " + ", ".join(_AIRPORT_THINGS))
+    name, given, location = _AIRPORT_THINGS[thing]
+    F = makeTransform(*_PARKED)
+    asked = "plane" if given == "tower" else "tower"
+    correct = location if asked == "tower" else tuple((np.linalg.inv(F) @ makePoint(*location)).ravel()[:3])
+    if len(answer) != 3 or "?" in answer:
+        print('Replace each "?" with a number, then run this cell again.')
+    else:
+        wrong = [f"{letter}{'t' if asked == 'tower' else 'p'}" for letter, mine, right in zip("xyz", answer, correct)
+                 if abs(float(mine) - float(right)) > 0.001]
+        if wrong:
+            print(f"This is incorrect. In {asked} coordinates, take another look at: " + ", ".join(wrong))
+        else:
+            print(f"Yay! That's correct. The {name} is at {_format(correct)} in {asked} coordinates.")
+    fig, ax = _airport(430)
+    fig.add_traces(_planeTraces(F))
+    draw3DFrame(ax, F, labelExtra="-p", colorChoice=one, axisLength=15, blobSize=30)
+    x, y, z = location
+    fig.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers", hoverinfo="skip", marker=dict(size=9, color=two)))
+    _addLabels(fig, [dict(x=x, y=y, z=z, text=f"<b>{name}</b>", showarrow=False,
+                          yshift=18 if thing == "mechanic" else -18,
+                          font=dict(color=two, size=16))])
+    return fig
+
+
+def checkWidget(world, camera, joint, gripper):
+    """
+    Purpose:  Check your answers about which of the widget's coordinates change when
+              the joint turns.
+    Inputs:   world, camera, joint, gripper - "changes" or "stays the same" for each
+              coordinate frame. Use "?" for one you haven't answered yet.
+    Returns:  Nothing. It prints a message for each frame.
+    How:      The widget doesn't move, so its coordinates only change in a frame that
+              does move. The joint and gripper frames turn with the arm.
+    Example:  checkWidget(world="changes", camera="?", joint="?", gripper="?")
+    """
+    right = 0
+    for name, answer in (("world", world), ("camera", camera), ("joint", joint), ("gripper", gripper)):
+        moves = name in ("joint", "gripper")
+        if answer == "?":
+            print(f'{name} coordinates: replace the "?" with your answer.')
+        elif answer not in ("changes", "stays the same"):
+            print(f'{name} coordinates: "{answer}" isn\'t one of the choices. Use "changes" or "stays the same".')
+        elif (answer == "changes") == moves:
+            right += 1
+            print(f"{name} coordinates: correct.")
+        else:
+            print(f"{name} coordinates: this is incorrect. Does the {name} frame move when the joint turns?")
+    if right == 4:
+        print("Yay! You got them all. The widget's coordinates only change in the frames that move.")
+
+
+def _handedness(x, y, z):
+    """
+    Purpose:  Work out whether a frame is right-handed or left-handed.
+    Inputs:   x, y, z - which way each axis points, in words
+    Returns:  "right-handed", "left-handed", or "not perpendicular"
+    How:      The cross product of x and y always follows the right-hand rule. So
+              the frame is right-handed if x cross y points the same way as z.
+              Before that, we use dot products to check that the axes are
+              perpendicular. For our directions, the dot product is 0 if they are.
+    """
+    frame = frameFromWords(x, y, z)
+    xWay, yWay, zWay = (frame[:3, i] for i in range(3))
+    if xWay @ yWay or yWay @ zWay or xWay @ zWay:
+        return "not perpendicular"
+    return "right-handed" if np.array_equal(np.cross(xWay, yWay), zWay) else "left-handed"
+
+
+def _drawWords(**axes):
+    """
+    Purpose:  Draw the axes whose directions we know.
+    Inputs:   axes - the direction of each axis in words, such as x="up". An axis that
+                     is "?" isn't drawn.
+    Returns:  A figure
+    How:      Draw a whole frame, but give the unknown axes a length of zero and
+              take away their labels.
+    """
+    fig, ax = createNewBlank3DFigure(xLim=(-1.3, 1.3), yLim=(-1.3, 1.3), zLim=(-1.3, 1.3), height=330)
+    ways = [_DIRECTIONS.get(axes[letter], (0, 0, 0)) for letter in "xyz"]
+    draw3DFrame(ax, makeTransform(*ways, (0, 0, 0)))
+    fig.layout.scene.annotations = [label for label, letter in zip(fig.layout.scene.annotations, "xyz")
+                                    if axes[letter] in _DIRECTIONS]
+    return fig
+
 
 def checkRightHanded(x, y, z):
     """
     Purpose:  Check your answer to a right-hand rule question, and draw the frame.
     Inputs:   x, y, z - which way each axis points: "out", "into", "right", "left",
-                        "up", or "down"
+                        "up", or "down". Use "?" for one you haven't answered yet.
     Returns:  A figure. It also prints a message.
-    How:      The cross product of x and y always follows the right-hand rule. So
-              the frame is right-handed if x cross y points the same way as z.
+    How:      Let _handedness do the work, then print a message that fits.
     Example:  checkRightHanded(x="left", y="out", z="up").show()
     """
-    frame = frameFromWords(x, y, z)
-    xWay, yWay, zWay = (frame[:3, i] for i in range(3))
-    if xWay @ yWay or yWay @ zWay or xWay @ zWay:
-        # The dot product of two of our directions is 0 only if they're perpendicular
-        print("Hmmm, those axes aren't all perpendicular to each other. Try again!")
-    elif np.array_equal(np.cross(xWay, yWay), zWay):
-        print("Yay! This is a right-handed coordinate frame.")
+    if "?" in (x, y, z):
+        print('Replace the "?" with your answer, then run this cell again.')
     else:
-        print("This is a LEFT-handed coordinate frame.")
-    fig, ax = createNewBlank3DFigure(xLim=(-1.3, 1.3), yLim=(-1.3, 1.3), zLim=(-1.3, 1.3), height=420)
-    draw3DFrame(ax, frame)
+        result = _handedness(x, y, z)
+        if result == "right-handed":
+            print("Yay! That's correct. This is a right-handed coordinate frame.")
+        elif result == "left-handed":
+            print("This is incorrect - it's a left-handed coordinate frame, not a right-handed one.")
+        else:
+            print("This is incorrect - the three axes aren't all perpendicular to each other.")
+    return _drawWords(x=x, y=y, z=z)
+
+
+def checkHandedness(answer, x, y, z):
+    """
+    Purpose:  Check your answer to "is this frame right-handed or left-handed?"
+    Inputs:   answer  - "right-handed" or "left-handed" ("?" if you haven't answered)
+              x, y, z - which way each axis points, in words
+    Returns:  A figure. It also prints a message.
+    Example:  checkHandedness("right-handed", x="left", y="out", z="up").show()
+    """
+    result = _handedness(x, y, z)
+    if answer == "?":
+        print('Replace the "?" with "right-handed" or "left-handed", then run this cell again.')
+    elif answer == result:
+        print(f"Yay! That's correct. This is a {result} coordinate frame.")
+    else:
+        print("This is incorrect. Try it again with your right hand.")
+    return _drawWords(x=x, y=y, z=z)
+
+
+# The answers for the drawings in the first practice section: which way x, y, and z point
+_DRAWINGS = {"A": ("right", "into", "up"), "B": ("down", "right", "out"), "C": ("into", "up", "right"),
+             "D": ("left", "down", "out"), "E": ("out", "down", "right"), "F": ("up", "out", "right")}
+
+
+def checkDrawing(drawing, x, y, z):
+    """
+    Purpose:  Check your answers about which way the axes point in one of the
+              practice drawings.
+    Inputs:   drawing - the letter of the drawing, "A" to "F"
+              x, y, z - which way each axis points: "out", "into", "right", "left",
+                        "up", or "down". Use "?" for one you haven't answered yet.
+    Returns:  Nothing. It prints a message for each axis.
+    Example:  checkDrawing("A", x="right", y="up", z="out")
+    """
+    if drawing not in _DRAWINGS:
+        print("Choose one of these drawings: " + ", ".join(_DRAWINGS))
+        return
+    right = 0
+    for letter, answer, correct in zip("xyz", (x, y, z), _DRAWINGS[drawing]):
+        if answer == "?":
+            print(f'{letter}: replace the "?" with your answer.')
+        elif answer not in _DIRECTIONS:
+            print(f'{letter}: "{answer}" isn\'t one of the choices. Use one of these: ' + ", ".join(_DIRECTIONS))
+        elif answer == correct:
+            right += 1
+            print(f'{letter}: "{answer}" is correct.')
+        else:
+            print(f'{letter}: "{answer}" is incorrect. Look at the drawing again.')
+    if right == 3:
+        print(f"Yay! You got all of drawing {drawing} right. Now try another one.")
+
+
+# What to say about each of the four drawings in the tick mark practice
+_TICK_DRAWINGS = {
+    1: "This is incorrect. These tick marks were drawn at right angles to each line on the screen. "
+       "The x tick marks aren't parallel to any of the axes, and the y tick marks should be parallel to x.",
+    2: "Yay! That's correct. The x tick marks are parallel to y, the y tick marks are parallel to x, "
+       "and the z tick marks are parallel to y.",
+    3: "This is incorrect. The x and y tick marks are both parallel to z, so they stick up out of the ground. "
+       "They should lie flat on it.",
+    4: "This is incorrect, but it's close! The x and z tick marks are right. The y tick marks are parallel to z, "
+       "so they stick up out of the ground. They should be parallel to x."}
+
+
+def checkTickDrawing(number):
+    """
+    Purpose:  Check your answer to "which drawing has the right tick marks?"
+    Inputs:   number - the number of the drawing, 1 to 4 ("?" if you haven't answered)
+    Returns:  Nothing. It prints a message.
+    Example:  checkTickDrawing(1)
+    """
+    if number == "?":
+        print('Replace the "?" with 1, 2, 3, or 4, then run this cell again.')
+    else:
+        print(_TICK_DRAWINGS.get(number, "Choose drawing 1, 2, 3, or 4."))
+
+
+def checkTicks(drawing, x, y, z):
+    """
+    Purpose:  Check your answers about the direction of the tick marks, and draw them.
+    Inputs:   drawing - the letter of one of the drawings from Practice 1, "A" to "F"
+              x       - which axis the tick marks on the x axis are parallel to: "x",
+                        "y", or "z" ("?" if you haven't answered yet)
+              y, z    - the same thing for the tick marks on the y and z axes
+    Returns:  A figure with your tick marks. The right ones are blue, and the wrong
+              ones are red. It also prints a message for each axis.
+    How:      Find the axis that points up or down, and the one that points left or
+              right. Tick marks on the up/down axis should be parallel to the
+              left/right axis. The other two axes are on the ground, and the tick
+              marks on each one should be parallel to the other one.
+    Example:  checkTicks("A", x="y", y="z", z="x").show()
+    """
+    if drawing not in _DRAWINGS:
+        raise ValueError("Choose one of these drawings: " + ", ".join(_DRAWINGS))
+    words = dict(zip("xyz", _DRAWINGS[drawing]))
+    vertical = next(a for a in "xyz" if words[a] in ("up", "down"))
+    sideways = next(a for a in "xyz" if words[a] in ("left", "right"))
+    depth = next(a for a in "xyz" if a not in (vertical, sideways))
+    correct = {vertical: sideways, sideways: depth, depth: sideways}
+    frame = frameFromWords(**words)
+    fig, ax = _bigAxes(frame, 6.3, 400)
+    right = 0
+    for axis, answer in (("x", x), ("y", y), ("z", z)):
+        if answer == "?":
+            print(f'{axis} axis: replace the "?" with your answer.')
+            continue
+        if answer not in ("x", "y", "z"):
+            print(f'{axis} axis: "{answer}" isn\'t one of the choices. Use "x", "y", or "z".')
+            continue
+        if answer == correct[axis]:
+            right += 1
+            print(f"{axis} axis: correct. Its tick marks are parallel to {answer}.")
+        elif answer == axis:
+            print(f"{axis} axis: this is incorrect. Tick marks that are parallel to {axis} would lie right on "
+                  f"top of the {axis} axis!")
+        elif axis == vertical:
+            print(f"{axis} axis: this is incorrect. The {axis} axis points {words[axis]}, so its tick marks should "
+                  "be parallel to the axis that points left or right.")
+        else:
+            print(f"{axis} axis: this is incorrect. The {axis} axis is on the ground, so its tick marks should be "
+                  "parallel to the other axis on the ground.")
+        points = _tickLines(frame, "xyz".index(axis), "xyz".index(answer), 5)
+        px, py, pz = zip(*points)
+        ax.add_trace(go.Scatter3d(x=px, y=py, z=pz, mode="lines", hoverinfo="skip",
+                                  line=dict(color=one if answer == correct[axis] else two, width=6)))
+    if right == 3:
+        print(f"Yay! You got all of the tick marks right for drawing {drawing}. Now try another one.")
     return fig
 
 
@@ -1055,7 +1608,7 @@ def showAttempt(attempt, target, targetName="t"):
     parts = ["x axis", "y axis", "z axis", "origin"]
     wrong = [p for i, p in enumerate(parts) if not np.allclose(attempt[:3, i], target[:3, i], atol=1e-6)]
     if wrong:
-        print("Not lined up yet. Look at your: " + ", ".join(wrong))
+        print("This is incorrect - your frame isn't lined up yet. Look at your: " + ", ".join(wrong))
     else:
-        print("Yay! Your frame lines up with the target.")
+        print("Yay! That's correct. Your frame lines up with the target.")
     return fig

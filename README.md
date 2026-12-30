@@ -8,7 +8,8 @@ An interactive version of the 2020 tutorial, written as Jupyter notebooks. **Thi
 
 | Section | Status | Run it |
 |---|---|---|
-| 1. Working with 3 Dimensional Frames in 2 Dimensions | In review | [Open in Colab](https://colab.research.google.com/github/jenniferskay/Robotics_Intro_to_Homogeneous_Transforms_and_robot_kinematics/blob/main/notebooks/Section_01_3D_Frames.ipynb) |
+| 1. Working with 3 Dimensional Frames in 2 Dimensions | Ready | [Open in Colab](https://colab.research.google.com/github/jenniferskay/Robotics_Intro_to_Homogeneous_Transforms_and_robot_kinematics/blob/main/notebooks/Section_01_3D_Frames.ipynb) |
+| 2. Working with Multiple Coordinate Frames | In review | [Open in Colab](https://colab.research.google.com/github/jenniferskay/Robotics_Intro_to_Homogeneous_Transforms_and_robot_kinematics/blob/main/notebooks/Section_02_Multiple_Frames.ipynb) |
 | 9 to 11. Rotations and combining multiple transformations | Draft | [Open in Colab](https://colab.research.google.com/github/jenniferskay/Robotics_Intro_to_Homogeneous_Transforms_and_robot_kinematics/blob/main/notebooks/Section_09_to_11_Rotations.ipynb) |
 
 ## What's in this repository
