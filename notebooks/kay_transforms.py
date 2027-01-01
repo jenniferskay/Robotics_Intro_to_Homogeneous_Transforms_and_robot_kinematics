@@ -965,82 +965,164 @@ def _bigAxes(frame, length, height):
     return fig, ax
 
 
-def showPointOnAxes(point=(2, 3, 4), frame=None, ground="xy", height=440):
+def showPointOnAxes(point=(2, 3, 4), frame=None, ground=None, height=480):
     """
     Purpose:  Show how to plot a point on 3-D axes, one step at a time.
-    Inputs:   point  - the three coordinates. This works best with whole numbers
-                       from 1 to 5.
+    Inputs:   point  - the three coordinates. They can be negative.
               frame  - which way the axes point. Use frameFromWords to make one.
                        If you leave it out, x is out, y is right, and z is up.
-              ground - the two axes that make up the groundplane, such as "xy"
+              ground - the two axes that make up the groundplane, such as "xy". If you
+                       leave it out, we use the two that don't point up or down.
               height - the height of the picture in pixels
     Returns:  A figure with a slider
-    How:      This follows the steps in the tutorial. Step 1 draws lines to show
-              the point's projection on the groundplane. Step 2 draws a line
-              through it, parallel to the axis that's left, and adds tick marks.
-              Step 3 plots the point. Everything is drawn at the beginning, and
-              the slider controls what you can see.
-    Example:  showPointOnAxes((2, 3, 4), frameFromWords("up", "right", "into"), "yz").show()
+    How:      This follows the steps in the tutorial. Steps 1 and 2 add tick marks to
+              the two axes on the groundplane, and label the point's coordinates.
+              Step 3 draws lines to show the point's projection on the groundplane.
+              Step 4 draws a line through it, parallel to the axis that's left, and adds
+              tick marks. Step 5 plots the point. Everything is drawn at the beginning,
+              and the slider controls what you can see.
+              If a coordinate is negative, we make that axis longer on the other side of
+              the origin. If a coordinate is large, we put the tick marks farther apart.
+    Example:  showPointOnAxes((2, 3, 4), frameFromWords("up", "right", "into")).show()
     """
     frame = identityTransform() if frame is None else np.array(frame, dtype=float)
+    try:
+        point = [float(v) for v in point]
+    except (TypeError, ValueError):
+        point = []
+    if len(point) != 3:
+        raise ValueError("A point needs three numbers in parentheses, such as (2, 3, 4)")
+    if ground is None:
+        vertical = int(np.argmax(np.abs(frame[2, :3])))
+        ground = "xyz".replace("xyz"[vertical], "")
     g1, g2 = ("xyz".index(letter) for letter in ground)
     other = 3 - g1 - g2                     # 0 + 1 + 2 is 3, so this is the axis that's left
-    length = max(5, *point) + 1.3
-    fig, ax = _bigAxes(frame, length, height)
+    n1, n2, n3 = ("xyz"[i] for i in (g1, g2, other))
+    v1, v2, v3 = (point[i] for i in (g1, g2, other))
 
-    def lines(points, color, width):
-        """A plotly line through a list of points."""
-        x, y, z = zip(*points)
-        return go.Scatter3d(x=x, y=y, z=z, mode="lines", hoverinfo="skip", line=dict(color=color, width=width))
+    # Use the smallest spacing that gives us at most 12 tick marks: 1, 2, 5, 10, 20, 50, ...
+    biggest, spacing = max(abs(v) for v in point), 1
+    while biggest / spacing > 12:
+        spacing *= 2.5 if str(spacing).startswith("2") else 2
+        spacing = int(spacing)
+    unit = max(5 * spacing, biggest) / 5    # so that everything else can grow with the picture
+    above = [max(5 * spacing, v) + 1.3 * unit for v in point]
+    below = [-min(0, v) + (0.6 * unit if v < 0 else 0) for v in point]
 
     def place(**moves):
         """The spot you get to by moving along the named axes, as in place(x=2, y=3)."""
         return (frame @ makePoint(*[moves.get(letter, 0) for letter in "xyz"])).ravel()[:3]
 
+    def lines(points, color, width):
+        """A plotly line through a list of points."""
+        x, y, z = zip(*(points or [[None] * 3]))
+        return go.Scatter3d(x=x, y=y, z=z, mode="lines", hoverinfo="skip", line=dict(color=color, width=width))
+
+    def ticks(axis, along, low, high, startAt=(0, 0, 0)):
+        """Tick marks on one axis, from low to high, parallel to the axis called along."""
+        # Ticks that point in and out of the screen look short, so make those longer
+        size = (0.42 if abs(frame[0, along]) > 0.5 else 0.17) * unit
+        points = []
+        for n in range(math.ceil(low / spacing), math.floor(high / spacing) + 1):
+            if n == 0:
+                continue
+            for end in (-size, size):
+                p = np.array(startAt, dtype=float)
+                p[axis] += n * spacing
+                p[along] += end
+                points.append((frame @ makePoint(*p)).ravel()[:3])
+            points.append([None] * 3)
+        return points
+
+    # Make a box that's big enough for the axes, in both directions
+    ends = [[0, 0, 0]]
+    for i in range(3):
+        ends += [1.12 * above[i] * frame[:3, i], -1.05 * below[i] * frame[:3, i]]
+    corners = [place(**{n1: a, n2: b}) for a in (-below[g1], above[g1]) for b in (-below[g2], above[g2])]
+    box = np.array(ends + corners)
+    low, high = box.min(axis=0) - 0.5 * unit, box.max(axis=0) + 0.5 * unit
+    fig, ax = createNewBlank3DFigure(xLim=(low[0], high[0]), yLim=(low[1], high[1]),
+                                     zLim=(low[2], high[2]), height=height)
+    ratio = fig.layout.scene.aspectratio
+    fig.update_layout(scene_aspectratio=dict(x=ratio.x * 0.84, y=ratio.y * 0.84, z=ratio.z * 0.84))
+    # A light sheet for the groundplane, in place of the background grid. You can see through it.
+    fig.update_scenes(xaxis_visible=False, yaxis_visible=False, zaxis_visible=False)
+    x, y, z = zip(*corners)
+    fig.add_trace(go.Mesh3d(x=x, y=y, z=z, i=[0, 1], j=[1, 2], k=[2, 3], color="#C9D6B8", opacity=0.28,
+                            hoverinfo="skip", lighting=dict(ambient=1, diffuse=0)))
+    fig.add_traces(_frameTraces(frame, "#333333", above, headSize=0.5 * unit))
+    fig.add_trace(lines([p for i in range(3) if below[i]
+                         for p in ([0, 0, 0], -below[i] * frame[:3, i], [None] * 3)], "#333333", 6))
+    _addLabels(fig, _frameLabels(frame, "", "#333333", above, labelOffset=1.08))
+    always = len(fig.data)
+
     # Ticks on the axis that's left should go sideways on the screen, so use whichever
     # groundplane axis points more to the left or right
     sideways = max((g1, g2), key=lambda i: abs(frame[1, i]))
-    ticks = [_tickLines(frame, g1, g2, 5), _tickLines(frame, g2, g1, 5), _tickLines(frame, other, sideways, 5)]
-    fig.add_trace(lines(sum(ticks, []), "#333333", 3))
-    always = len(fig.data)
-
-    n1, n2, n3 = ("xyz"[i] for i in (g1, g2, other))
-    v1, v2, v3 = (point[i] for i in (g1, g2, other))
-    corner = place(**{n1: v1, n2: v2})
     shadow = [0, 0, 0]
     shadow[g1], shadow[g2] = v1, v2
-    # Step 1: from each groundplane axis over to the projection
+    corner, end = place(**{n1: v1, n2: v2}), (frame @ makePoint(*point)).ravel()[:3]
+    edge = 0.9 * unit                       # don't put ticks under the arrowheads
+
+    def spot(where, color, size=5):
+        """A dot at one location."""
+        return go.Scatter3d(x=[where[0]], y=[where[1]], z=[where[2]], mode="markers", hoverinfo="skip",
+                            marker=dict(size=size, color=color))
+
+    # Steps 1 and 2: tick marks on the groundplane axes, and a dot at each coordinate
+    fig.add_trace(lines(ticks(g1, g2, -below[g1], above[g1] - edge), "#333333", 4))
+    fig.add_trace(spot(place(**{n1: v1}), one))
+    fig.add_trace(lines(ticks(g2, g1, -below[g2], above[g2] - edge), "#333333", 4))
+    fig.add_trace(spot(place(**{n2: v2}), one))
+    # Step 3: from each groundplane axis over to the projection
     fig.add_trace(lines([place(**{n1: v1}), corner, place(**{n2: v2})], one, 7))
-    # Step 2: from the projection, parallel to the axis that's left
-    fig.add_trace(lines([corner, (frame @ makePoint(*point)).ravel()[:3]], two, 7))
-    fig.add_trace(lines(_tickLines(frame, other, sideways, int(v3), shadow) or [[None] * 3], two, 4))
-    # Step 3: the point
-    x, y, z = (frame @ makePoint(*point)).ravel()[:3]
-    fig.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers", hoverinfo="skip",
-                               marker=dict(size=8, color=two)))
+    # Step 4: from the projection, parallel to the axis that's left
+    fig.add_trace(lines([corner, end], two, 7))
+    fig.add_trace(lines(ticks(other, sideways, min(0, v3), max(0, v3), shadow), two, 4))
+    fig.add_trace(lines(ticks(other, sideways, -below[other], above[other] - edge), "#333333", 4))
+    # Step 5: the point
+    fig.add_trace(spot(end, two, 9))
+
+    def label(where, text, color, **shift):
+        """Words next to one location."""
+        return dict(x=where[0], y=where[1], z=where[2], text=f"<b>{text}</b>", showarrow=False,
+                    bgcolor="rgba(255,255,255,0.75)", font=dict(color=color, size=16), **shift)
+
+    depth = g1 if sideways == g2 else g2
+    lineGoesRight = point[sideways] * frame[1, sideways] > 0
+    lineGoesDown = point[depth] * frame[0, depth] > 0
+
+    def beside(axis):
+        """Put a number on the side of its axis that the blue lines aren't on."""
+        return (dict(yshift=20 if lineGoesDown else -20) if axis == sideways
+                else dict(xshift=-24 if lineGoesRight else 24, yshift=4))
 
     axisLabels = [a.to_plotly_json() for a in fig.layout.scene.annotations]
-    pointLabel = [dict(x=x, y=y, z=z, text=f"<b>({point[0]}, {point[1]}, {point[2]})</b>", showarrow=False,
-                       xshift=42, yshift=12, font=dict(color=two, size=15))]
-    where = "(" + ", ".join(str(v) for v in shadow) + ")"
-    words = ["The axes, with tick marks one unit apart",
-             f"Step 1: draw lines to show where {where} is<br>on the {n1}{n2} groundplane",
-             f"Step 2: draw a line through {where}<br>parallel to the {n3} axis, and add tick marks",
-             f"Step 3: go {v3} along that line and plot the point"]
-    shownAfter = [0, 1, 3, 4]               # how many of the extra pieces each position shows
+    first, second = (label(place(**{n: v}), f"{v:g}", one, **beside(axis))
+                     for n, v, axis in ((n1, v1, g1), (n2, v2, g2)))
+    third = label((corner + end) / 2, f"{v3:g}", two, xshift=22)
+    final = label(end, f"({point[0]:g}, {point[1]:g}, {point[2]:g})", two, xshift=48, yshift=16)
+    where = "(" + ", ".join(f"{v:g}" for v in shadow) + ")"
+    apart = "one unit" if spacing == 1 else f"{spacing} units"
+    words = [("The axes", []),
+             (f"Step 1: add tick marks to the {n1} axis, and label {v1:g}<br>(The tick marks are {apart} apart)", [first]),
+             (f"Step 2: add tick marks to the {n2} axis, and label {v2:g}", [first, second]),
+             (f"Step 3: draw lines to show where {where} is<br>on the {n1}{n2} groundplane", [first, second]),
+             (f"Step 4: draw a line through {where}<br>parallel to the {n3} axis, and add tick marks", [first, second, third]),
+             (f"Step 5: go {v3:g} along that line and plot the point", [first, second, third, final])]
+    shownAfter = [0, 2, 4, 5, 8, 9]         # how many of the extra pieces each position shows
     hint = "Drag the slider to plot the point one step at a time"
     steps = []
-    for n, text in enumerate(words):
+    for n, (text, extra) in enumerate(words):
         visible = [i < always + shownAfter[n] for i in range(len(fig.data))]
         steps.append(dict(label="axes" if n == 0 else f"step {n}", method="update",
                           args=[{"visible": visible},
-                                {"annotations": _note(text, hint=hint),
-                                 "scene.annotations": axisLabels + (pointLabel if n == 3 else [])}]))
-    fig.layout.scene.domain.y = [0.08, 1]       # leave room at the bottom for the hint
+                                {"annotations": _note(text, hint=hint), "scene.annotations": axisLabels + extra}]))
+    fig.layout.scene.domain.y = [0.08, 0.95]       # leave room at the bottom for the hint
     # Start with just the axes
     for i, trace in enumerate(fig.data):
         trace.visible = i < always
-    fig.update_layout(annotations=_note(words[0], hint=hint), margin=dict(l=0, r=0, t=10, b=0),
+    fig.update_layout(annotations=_note(words[0][0], hint=hint), margin=dict(l=0, r=0, t=10, b=0),
                       sliders=[dict(active=0, x=0.05, len=0.9, pad=dict(t=10, b=10),
                                     currentvalue=dict(visible=False), font=dict(size=18), steps=steps)])
     return fig
@@ -1169,6 +1251,70 @@ _PARKED = ((0, 0, 1), (0, 1, 0), (-1, 0, 0), (50, 5, 0))
 _GROUND = {"tower": ("t", "xy"), "plane": ("p", "yz")}
 
 _HEAD = 2.4       # how long the arrowheads are in the airport pictures
+_WIDE = 1.9       # how much wider we draw distances along the tower's y axis
+
+# How long the plane's axes are. The plane's y axis points along the tower's y axis.
+_PLANE_AXES = (15, 9, 15)
+
+
+def _unstretch(traces, middle):
+    """
+    Purpose:  Keep solid things from looking too wide. We draw distances along the tower's
+              y axis wider than they really are, so that there's room for the numbers.
+    Inputs:   traces - a list of plotly objects
+              middle - the y value of the middle of the thing
+    Returns:  The same list
+    How:      Squeeze every y value towards the middle by the same amount that the
+              picture stretches it.
+    """
+    for trace in traces:
+        trace.y = [None if v is None else middle + (v - middle) / _WIDE for v in trace.y]
+    return traces
+
+
+def _airAxes(frame, color, lengths, head=_HEAD):
+    """
+    Purpose:  Make the axes for one frame at the airport.
+    Inputs:   frame   - the frame, as a 4x4 transform
+              color   - the color of the axes
+              lengths - how long they are: one number, or three for x, y, and z
+              head    - how long the arrowheads are
+    Returns:  A list of two plotly objects: the lines and the arrowheads
+    How:      Start with _frameTraces, and then squeeze each arrowhead towards its tip so
+              that it doesn't look stretched. Each arrowhead has 11 points, and the tip is
+              the first one. Each line has 3 points, and the second one is its end.
+    """
+    lines, heads = _frameTraces(frame, color, lengths, headSize=head)
+    y, ends = list(heads.y), list(lines.y)
+    for n in range(3):
+        tip = y[11 * n]
+        y[11 * n:11 * n + 11] = [tip + (v - tip) / _WIDE for v in y[11 * n:11 * n + 11]]
+        ends[3 * n + 1] = tip + (ends[3 * n + 1] - tip) / _WIDE
+    heads.y, lines.y = y, ends
+    return [lines, heads]
+
+
+def _distanceArrow(start, end, across):
+    """
+    Purpose:  Make a line with an arrowhead at both ends, like <--- 50 --->, to go next to
+              a distance. This is how Figure 2.1 shows its distances.
+    Inputs:   start, end - where the line starts and ends, in tower coordinates
+              across     - a direction that is perpendicular to the line, which we use to
+                           spread out the arrowheads
+    Returns:  A list of points for plotly, with None between the pieces. It's empty if the
+              distance is 0.
+    """
+    start, end, across = (np.array(v, dtype=float) for v in (start, end, across))
+    length = np.linalg.norm(end - start)
+    if length < 0.05:
+        return []
+    d = (end - start) / length
+    size = min(1.6, 0.35 * length)
+    points = [start, end, [None] * 3]
+    for tip, way in ((start, 1), (end, -1)):
+        for side in (-1, 1):
+            points += [tip, tip + way * size * d + side * 0.45 * size * across, [None] * 3]
+    return points
 
 
 def _airport(height=470, longAxes=True, include=()):
@@ -1182,25 +1328,25 @@ def _airport(height=470, longAxes=True, include=()):
     How:      This time the viewer stands so that the picture looks like the drawings of
               the airport: x points right, y points into the screen, and z points up.
     """
-    limits = np.array([[-8, 76], [-10, 34], [-3, 33]], dtype=float)
+    limits = np.array([[-8, 76], [-7, 30], [-3, 33]], dtype=float)
     for p in include:
         limits[:, 0], limits[:, 1] = np.minimum(limits[:, 0], np.array(p) - 4), np.maximum(limits[:, 1], np.array(p) + 4)
     fig, ax = createNewBlank3DFigure(*[""] * 4, *limits, height=height)
     ratio = fig.layout.scene.aspectratio
-    fig.update_layout(scene_aspectratio=dict(x=ratio.x * 1.18, y=ratio.y * 1.18, z=ratio.z * 1.18))
+    fig.update_layout(scene_aspectratio=dict(x=ratio.x * 1.12, y=ratio.y * 1.12 * _WIDE, z=ratio.z * 1.12))
     fig.layout.scene.camera.eye = dict(x=0.45, y=-2.15, z=0.7)
-    fig.layout.scene.camera.center = dict(x=0, y=0, z=-0.08)
+    fig.layout.scene.camera.center = dict(x=0, y=0, z=-0.17)
     for side in ("xaxis", "yaxis", "zaxis"):      # the background grid would look like tick marks
         fig.layout.scene[side].visible = False
-    fig.add_traces([go.Mesh3d(x=[-8, 76, 76, -8], y=[-10, -10, 34, 34], z=[-1.7] * 4, i=[0, 0], j=[1, 2],
+    fig.add_traces([go.Mesh3d(x=[-8, 76, 76, -8], y=[-7, -7, 30, 30], z=[-1.7] * 4, i=[0, 0], j=[1, 2],
                               k=[2, 3], color="#EEF1E6", hoverinfo="skip", lighting=dict(ambient=1, diffuse=0))])
     # The base of the tower is at the origin, so the building stands right next to it
-    fig.add_traces(_box((-7.5, -3, -1.7), (-0.5, 3, 7), "#B9BDC4") + _box((-5.2, -1.2, 7), (-2.8, 1.2, 12), "#9BA1AB")
-                   + _box((-7, -2.6, 12), (-1, 2.6, 15), "#7F8793"))
+    fig.add_traces(_unstretch(_box((-7.5, -3, -1.7), (-0.5, 3, 7), "#B9BDC4") + _box((-5.2, -1.2, 7), (-2.8, 1.2, 12), "#9BA1AB")
+                              + _box((-7, -2.6, 12), (-1, 2.6, 15), "#7F8793"), 0))
     if longAxes:
-        traces, labels = _longAxes(identityTransform(), "tower", "#333333", (68, 30, 26))
+        traces, labels = _longAxes(identityTransform(), "tower", "#333333", (68, 26, 26))
     else:
-        traces = _frameTraces(identityTransform(), "#333333", 21, headSize=_HEAD)
+        traces = _airAxes(identityTransform(), "#333333", 21)
         labels = _frameLabels(identityTransform(), "t", "#333333", 21)
     fig.add_traces(traces)
     _addLabels(fig, labels)
@@ -1224,11 +1370,11 @@ def _longAxes(frame, name, color, lengths, numbers=True):
     g1, g2 = ("xyz".index(letter) for letter in ground)
     up = 3 - g1 - g2
     sideways = max((g1, g2), key=lambda i: abs(np.array(frame, dtype=float)[0, i]))
-    traces = _frameTraces(frame, color, lengths, headSize=_HEAD)
+    traces = _airAxes(frame, color, lengths)
     labels = _frameLabels(frame, short, color, lengths, labelOffset=1.06)
     points = []
     for axis, along in ((g1, g2), (g2, g1), (up, sideways)):
-        size = 0.8 if along == sideways else 1.6    # ticks that point into the screen look shorter
+        size = 0.8 if along == sideways else 0.9    # ticks that point into the screen look shorter
         for n in range(5, int(lengths[axis]) - 3, 5):
             ends = np.zeros((2, 3))
             ends[:, axis], ends[:, along] = n, (-size, size)
@@ -1242,20 +1388,25 @@ def _longAxes(frame, name, color, lengths, numbers=True):
     return traces, labels
 
 
-def _plotTraces(frame, name, point, color, ticks=True, dash="solid", drop=28):
+def _plotTraces(frame, name, point, color, ticks=True, dash="solid", beside=(-1.6, 3, 2)):
     """
     Purpose:  Plot a point the way we did in Section 1: first its projection on the
               groundplane, then a line from there to the point.
     Inputs:   frame  - the frame the point is measured in, as a 4x4 transform
               name   - "tower" or "plane"
               point  - the point, in that frame's coordinates
-              color  - the color of the lines and numbers
+              color  - the color of the lines, arrows, and numbers
               ticks  - True to put a tick mark every 5 meters on the line to the point
               dash   - "solid", or "dot" for dotted lines like the ones in Figure 2.2
-              drop   - how many pixels to put the labels below the axis that goes left or right
-    Returns:  (traces, labels). There are always two traces: the lines on the
-              groundplane, and the line to the point with its tick marks.
-    How:      This is the same recipe as showPointOnAxes.
+              beside - how far to put the arrows from the lines they measure: how far into
+                       the screen for the left or right distance, how far to the right
+                       for the one that goes into the screen, and how far to the right for
+                       the one that goes up. Different numbers keep arrows from overlapping.
+    Returns:  (traces, labels). There are always three traces: the lines on the
+              groundplane, the line to the point with its tick marks, and the arrows
+              that show the distances.
+    How:      This is the same recipe as showPointOnAxes. Each distance gets an arrow
+              next to it, like <--- 50 --->. We skip any distance that is 0.
     """
     short, ground = _GROUND[name]
     g1, g2 = ("xyz".index(letter) for letter in ground)
@@ -1283,19 +1434,26 @@ def _plotTraces(frame, name, point, color, ticks=True, dash="solid", drop=28):
         x, y, z = zip(*points)
         traces.append(go.Scatter3d(x=x, y=y, z=z, mode="lines", hoverinfo="skip",
                                    line=dict(color=color, width=width, dash=dash)))
-    words = []                                  # label the distances, as in x_t = 50
-    for letter, where in ((a, footOne), (b, footTwo), (c, (corner + end) / 2)):
-        if abs(v[letter]) < 0.05:
-            continue
-        if "xyz".index(letter) == sideways:
-            shift = dict(yshift=-drop)
-        elif letter == c or name == "plane":
-            shift = dict(xshift=38)
-        else:
-            shift = dict(xshift=-34, yshift=4)
-        words.append(dict(x=where[0], y=where[1], z=where[2], showarrow=False, bgcolor="rgba(255,255,255,0.8)",
-                          text=f"<b>{letter}<sub>{short}</sub> = {round(v[letter], 1) + 0:g}</b>",
-                          font=dict(color=color, size=15), **shift))
+    # An arrow and a number for each distance, as in <--- 50 --->
+    arrows, words = [], []
+    origin = spot()
+    depth = b if g1 == sideways else a              # the groundplane axis that goes into the screen
+    flat = "xyz"[sideways]
+    intoScreen, toTheRight = np.array([0, 1, 0]), np.array([1, 0, 0])
+    for letter, start, stop, move, across in (
+            (flat, spot(**{depth: v[depth]}), corner, beside[0] * intoScreen, intoScreen / _WIDE),
+            (depth, origin, spot(**{depth: v[depth]}), beside[1] * toTheRight, toTheRight),
+            (c, corner, end, beside[2] * toTheRight, toTheRight)):
+        pieces = _distanceArrow(start + move, stop + move, across)
+        if pieces:
+            arrows += pieces
+            x, y, z = (start + stop) / 2 + move
+            # Arrows that go into the screen are short, so put the number next to them
+            shift = dict(xshift=13 if beside[1] > 0 else -13) if letter == depth else {}
+            words.append(dict(x=x, y=y, z=z, showarrow=False, bgcolor="rgba(255,255,255,0.9)", borderpad=1, **shift,
+                              text=f"<b>{round(v[letter], 1) + 0:g}</b>", font=dict(color=color, size=15)))
+    x, y, z = zip(*(arrows or [[None] * 3]))
+    traces.append(go.Scatter3d(x=x, y=y, z=z, mode="lines", hoverinfo="skip", line=dict(color=color, width=3)))
     return traces, words
 
 
@@ -1374,8 +1532,8 @@ def showTakeoff(height=530):
                  "<b>The base of the tower</b> is at (0, 0, 0) in tower coordinates<br>"
                  f"and at <b>{_format(base)}</b> in plane coordinates.")
         label = {0: "Figure 2.1", moves: "Figure 2.2"}.get(n, "")
-        pictures.append((label, _planeTraces(F) + _frameTraces(F, one, 15, headSize=_HEAD) + lines,
-                         _frameLabels(F, "p", one, 15) + distances, words))
+        pictures.append((label, _unstretch(_planeTraces(F), F[1, 3]) + _airAxes(F, one, _PLANE_AXES) + lines,
+                         _frameLabels(F, "p", one, _PLANE_AXES, labelOffset=1.14) + distances, words))
     return _addPictureSlider(fig, pictures, "Drag the slider to make the plane take off", top=0.86)
 
 
@@ -1394,7 +1552,7 @@ def showSamePoint(point=(25, 20, 8), height=510):
     # Take the tower's short axes back off, because each button draws its own axes
     fig.data, fig.layout.scene.annotations = fig.data[:-2], []
     F, W = makeTransform(*_PARKED), identityTransform()
-    fig.add_traces(_planeTraces(F))
+    fig.add_traces(_unstretch(_planeTraces(F), F[1, 3]))
     bird = makePoint(*point)
     x, y, z = bird.ravel()[:3]
     fig.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers", hoverinfo="skip",
@@ -1404,15 +1562,16 @@ def showSamePoint(point=(25, 20, 8), height=510):
     for name in ("tower", "plane"):
         frame = W if name == "tower" else F
         if name == "tower":
-            traces, labels = _longAxes(W, "tower", "#333333", (68, 30, 26))
-            traces += _frameTraces(F, one, 15, headSize=_HEAD)
-            labels += _frameLabels(F, "p", one, 15)
+            traces, labels = _longAxes(W, "tower", "#333333", (68, 26, 26))
+            traces += _airAxes(F, one, _PLANE_AXES)
+            labels += _frameLabels(F, "p", one, _PLANE_AXES, labelOffset=1.14)
         else:
-            traces, labels = _longAxes(F, "plane", one, (26, 27, 38))
-            traces += _frameTraces(W, "#333333", 12, headSize=_HEAD)
+            traces, labels = _longAxes(F, "plane", one, (26, 21, 38))
+            traces += _airAxes(W, "#333333", 12)
             labels += _frameLabels(W, "t", "#333333", 12)
         there = np.linalg.inv(frame) @ bird
-        lines, distances = _plotTraces(frame, name, there.ravel()[:3], two)
+        lines, distances = _plotTraces(frame, name, there.ravel()[:3], two,
+                                      beside=(-1.6, 3 if name == "tower" else -3, 2))
         words = f"The bird is at <b>{_format(there)}</b> in <b>{name} coordinates</b>. Each tick mark is 5 meters."
         groups.append((name, traces + lines, labels + distances + [birdLabel], words))
     buttons = []
@@ -1532,12 +1691,15 @@ def _say(message):
     Purpose:  Print a message to the student in big, bold, colored letters.
     Inputs:   message - what to say
     Returns:  Nothing
-    How:      Work out the color from the words: red if something is incorrect, green if
-              it's correct, and purple if the student still has something to do. In a
+    How:      Work out the color from the words: red if something is incorrect, blue if
+              it's correct, and purple if the student still has something to do. Not
+              everyone can tell those colors apart, so add an X or a check mark too. In a
               notebook we can use HTML to get the color. Anywhere else, just print it.
     """
     low = message.lower()
-    color = two if "incorrect" in low else "#00796B" if "correct" in low or "yay" in low else "#AA3377"
+    color, mark = ((two, "✗ ") if "incorrect" in low else (one, "✓ ") if "correct" in low or "yay" in low
+                   else ("#AA3377", ""))
+    message = mark + message
     try:
         from IPython import get_ipython
         from IPython.display import HTML, display
@@ -1565,8 +1727,8 @@ def checkLocation(thing, answer):
               answer - the location in the other coordinate frame, as three numbers in
                        parentheses. Use "?" for any you haven't answered yet.
     Returns:  A figure. Dotted lines show the location from the question. If you've
-              answered, solid lines show your answer: green if it's right, and red if it
-              isn't. It also prints a message.
+              answered, solid lines show your answer: blue with a check mark if it's right,
+              and red with an X if it isn't. It also prints a message.
     How:      F converts plane coordinates to tower coordinates, and its inverse converts
               tower coordinates to plane coordinates. We use the right one to find the
               correct answer, and then compare one number at a time.
@@ -1601,36 +1763,39 @@ def checkLocation(thing, answer):
         spot = None
 
     fig, ax = _airport(470, include=[] if spot is None else [spot])
-    fig.add_traces(_planeTraces(F) + _frameTraces(F, one, 15, headSize=_HEAD))
-    labels = _frameLabels(F, "p", one, 15)
+    fig.add_traces(_unstretch(_planeTraces(F), F[1, 3]) + _airAxes(F, one, _PLANE_AXES))
+    labels = _frameLabels(F, "p", one, _PLANE_AXES, labelOffset=1.14)
+    gray = "#666666"
     # Dotted lines to the plane's nose, to remind us where it is
-    lines, distances = _plotTraces(W, "tower", _PARKED[3], one, ticks=False, dash="dot")
+    lines, distances = _plotTraces(W, "tower", _PARKED[3], gray, ticks=False, dash="dot")
     fig.add_traces(lines)
     labels += distances
     # The thing we're asking about. The truck and the drone have their own coordinate frames.
     there = doTrans(*where)
     color = {"truck": six, "drone": five}.get(thing, "#8A4B9C")
     if thing in ("truck", "drone"):
-        fig.add_traces(_truckTraces(there) if thing == "truck" else _droneTraces(there))
-        fig.add_traces(_frameTraces(there, color, 8, headSize=_HEAD * 0.75))
-        labels += _frameLabels(there, {"truck": "f", "drone": "d"}[thing], color, 8, labelOffset=1.25)
+        fig.add_traces(_unstretch(_truckTraces(there) if thing == "truck" else _droneTraces(there), where[1]))
+        fig.add_traces(_airAxes(there, color, (8, 5, 8), _HEAD * 0.75))
+        labels += _frameLabels(there, {"truck": "f", "drone": "d"}[thing], color, (8, 5, 8), labelOffset=1.25)
     else:
         if thing == "mechanic":
-            fig.add_traces(_mechanicTraces(where))
+            fig.add_traces(_unstretch(_mechanicTraces(where), where[1]))
         x, y, z = where
         fig.add_trace(go.Scatter3d(x=[x], y=[y], z=[z], mode="markers", hoverinfo="skip",
                                    marker=dict(size=7, color=color)))
-    lines, distances = _plotTraces(frames[given], given, location, color, ticks=False, dash="dot")
+    lines, distances = _plotTraces(frames[given], given, location, color, ticks=False, dash="dot",
+                                    beside=(4.5 if thing == "tail" else 1.8, 7 if given == "tower" else -3, 2))
     fig.add_traces(lines)
     labels += distances
     if spot is not None:
         good = not wrong
-        shade = "#00796B" if good else two
-        lines, distances = _plotTraces(frames[asked], asked, mine, shade, drop=48)
+        shade = one if good else two
+        lines, distances = _plotTraces(frames[asked], asked, mine, shade,
+                                        beside=(-1.6 if thing == "drone" else -3.4, 7 if asked == "tower" else -3, -2))
         x, y, z = spot
         fig.add_traces(lines + [go.Scatter3d(x=[x], y=[y], z=[z], mode="markers", hoverinfo="skip",
-                                             marker=dict(size=9, color=shade))])
-        labels += distances + [dict(x=x, y=y, z=z, text="<b>your answer</b>", showarrow=False, yshift=20,
+                                             marker=dict(size=9 if good else 7, color=shade, symbol="circle" if good else "x"))])
+        labels += distances + [dict(x=x, y=y, z=z, text=f"<b>your answer {'✓' if good else '✗'}</b>", showarrow=False, yshift=20,
                                     bgcolor="rgba(255,255,255,0.8)", font=dict(color=shade, size=15))]
     _addLabels(fig, labels)
     words = (f"The nose of the plane is at <b>{_format(_PARKED[3])}</b> in tower coordinates.<br>"
@@ -1808,8 +1973,9 @@ def checkTicks(drawing, x, y, z):
               x       - which axis the tick marks on the x axis are parallel to: "x",
                         "y", or "z" ("?" if you haven't answered yet)
               y, z    - the same thing for the tick marks on the y and z axes
-    Returns:  A figure with your tick marks. The right ones are blue, and the wrong
-              ones are red. It also prints a message for each axis.
+    Returns:  A figure with your tick marks. The right ones are thick and blue, and
+              the wrong ones are thin and red. Each axis also gets a check mark or an X,
+              and a message.
     How:      Find the axis that points up or down, and the one that points left or
               right. Tick marks on the up/down axis should be parallel to the
               left/right axis. The other two axes are on the ground, and the tick
@@ -1852,7 +2018,11 @@ def checkTicks(drawing, x, y, z):
         points = _tickLines(frame, "xyz".index(axis), "xyz".index(answer), 5)
         px, py, pz = zip(*points)
         ax.add_trace(go.Scatter3d(x=px, y=py, z=pz, mode="lines", hoverinfo="skip",
-                                  line=dict(color=one if answer == correct[axis] else two, width=6)))
+                                  line=dict(color=one if answer == correct[axis] else two,
+                                            width=10 if answer == correct[axis] else 3)))
+        for label in fig.layout.scene.annotations:      # add a mark to the letter at the end of this axis
+            if label.text == f"<b>{axis}</b>":
+                label.text = f"<b>{axis} {'✓' if answer == correct[axis] else '✗'}</b>"
     if right == 3:
         _say(f"Yay! You got all of the tick marks right for drawing {drawing}. Now try another one.")
     return fig

@@ -28,7 +28,7 @@ Each new notebook contains its own copy of `kay_transforms.py`, so you can run a
 
 ## How this version was made
 
-The words and most of the still pictures come from Jennifer Kay's [2005 paper](originals/jennifer-kay-kinematics-2005.pdf) and [2020 tutorial](originals/jennifer-kay-kinematics-2020.pdf), using Al Kelly's tech report (see below). She also wrote the original Python code for calculating with transforms and drawing 3-D coordinate frames. You can find it in [kinematics-problems-01](https://github.com/jenniferskay/kinematics-problems-01/tree/main/pythonFiles) and [kinematics-problems-02](https://github.com/jenniferskay/kinematics-problems-02/blob/main/kay_symbolic_transforms.py).
+The words and most of the still pictures come from Jennifer Kay's [2005 paper](originals/jennifer-kay-kinematics-2005.pdf) and [2020 tutorial](originals/jennifer-kay-kinematics-2020.pdf), using [Al Kelly's tech report](https://www.ri.cmu.edu/publications/essential-kinematics-for-autonomous-vehicles/) (see below). She also wrote the original Python code for calculating with transforms and drawing 3-D coordinate frames. You can find it in [kinematics-problems-01](https://github.com/jenniferskay/kinematics-problems-01/tree/main/pythonFiles) and [kinematics-problems-02](https://github.com/jenniferskay/kinematics-problems-02/blob/main/kay_symbolic_transforms.py).
 
 In December 2026, she worked with an AI, Claude, to turn the tutorial into interactive notebooks. Claude combined and reworked her code into `kay_transforms.py`, and added the live pictures and practice problems. She decides what goes in, and reviews each section before it is marked "Ready".
 
@@ -49,6 +49,6 @@ Unless a file says otherwise, everything in this repository, including the text,
 
 Because the license is NonCommercial, this work may not be shared on commercial websites that charge users for content.
 
-Much of the tutorial is derived from "Essential Kinematics for Autonomous Vehicles" by Alonzo Kelly, Carnegie Mellon University Robotics Institute technical report CMU-RI-TR-94-14, May 1994.
+Much of the tutorial is derived from ["Essential Kinematics for Autonomous Vehicles"](https://www.ri.cmu.edu/publications/essential-kinematics-for-autonomous-vehicles/) by Alonzo Kelly, Carnegie Mellon University Robotics Institute technical report CMU-RI-TR-94-14, May 1994.
 
 If you intend to use this for a class, the author would appreciate you sending her an email letting her know at kay@rowan.edu.
